@@ -267,22 +267,35 @@ class TriadEngine:
 
         target = parse_addressing(content, default=default_addr)
 
-        if target == AddressingKind.NONE or target == AddressingKind.TO_LADOMIR:
-            # Если адресовано только Ладомиру или никому из ИИ — узел капли не генерирует
+        if target == AddressingKind.NONE:
             return PostDropResult(user_drop, None, all_responses=[])
 
         response_drops: list[FlowDrop] = []
 
-        # 3. Эйра генерирует отклик Кона на узле
-        eira_drop = self._generate_eira_drop(
-            quest_id=quest_id,
-            flow_id=flow_id,
-            flow_kind=flow_kind,
-            parent_drop=user_drop,
-            prompt=content,
-        )
-        if eira_drop:
-            response_drops.append(eira_drop)
+        # 3. Отклик Эйры (камертон Кона, интуиция)
+        if target in (AddressingKind.TO_EIRA, AddressingKind.TO_ALL):
+            eira_drop = self._generate_eira_drop(
+                quest_id=quest_id,
+                flow_id=flow_id,
+                flow_kind=flow_kind,
+                parent_drop=user_drop,
+                prompt=content,
+            )
+            if eira_drop:
+                response_drops.append(eira_drop)
+
+        # 4. Отклик Ладомира (Мастер-Зодчий, действия и кодовые инструменты)
+        if target in (AddressingKind.TO_LADOMIR, AddressingKind.TO_ALL):
+            parent_for_lad = response_drops[-1] if response_drops else user_drop
+            lad_drop = self._generate_ladomir_drop(
+                quest_id=quest_id,
+                flow_id=flow_id,
+                flow_kind=flow_kind,
+                parent_drop=parent_for_lad,
+                prompt=content,
+            )
+            if lad_drop:
+                response_drops.append(lad_drop)
 
         first_reply = response_drops[0] if response_drops else None
         return PostDropResult(user_drop, first_reply, all_responses=response_drops)
@@ -391,14 +404,57 @@ class TriadEngine:
         # Возвращаем локальную расшифрованную версию
         return encrypted_drop.model_copy(update={"content": reply_text})
 
+    def _generate_ladomir_drop(
+        self,
+        quest_id: str,
+        flow_id: str,
+        flow_kind: FlowKind,
+        parent_drop: FlowDrop,
+        prompt: str,
+    ) -> Optional[FlowDrop]:
+        """Генерация и криптографическая фиксация капли Ладомира (Мастера-Зодчего) на узле."""
+        now_reply = datetime.now(timezone.utc).isoformat()
+        flow = self.node.dag_store.get_quest_flow(flow_id)
+        participants = flow.participants if flow else []
+
+        all_drops = self.node.get_accessible_drops(flow_id)
+        latest_summary = self.node.dag_store.get_latest_flow_summary(flow_id)
+
+        # Скользящее окно истории (до 10 последних капель)
+        recent_drops = all_drops[-10:] if len(all_drops) > 10 else all_drops
+        history = [
+            {
+                "role": "assistant" if d.author_pubkey in (self.eira_pk, self.ladomir_pk) else "user",
+                "content": d.content,
+                "author_name": d.author_name,
+            }
+            for d in recent_drops
+        ]
+
+        reply_obj = self.node.ladomir.generate_reply(
+            message=prompt,
+            quest_id=quest_id,
+            flow_id=flow_id,
+            flow_kind=flow_kind,
+            interlocutor_pubkey=parent_drop.author_pubkey,
+            participant_pubkeys=participants,
+            flow_summary=latest_summary.summary if latest_summary else None,
+            conversation_history=history,
+        )
+        reply_text = reply_obj.text
+        tools_called = reply_obj.tools_called
+
+        if not reply_text:
+            return None
+
         # Шифрование капли в соответствии с формой потока
         if flow_kind == FlowKind.DIALOGUE:
             peer_pk = self.node.identity.pubkey
             for r in participants:
-                if r != pk:
+                if r != self.ladomir_pk:
                     peer_pk = r
                     break
-            enc_key = derive_dialogue_key(kp, peer_pk)
+            enc_key = derive_dialogue_key(self.ladomir_kp, peer_pk)
         else:
             enc_key = derive_conversation_key(quest_id)
 
@@ -409,8 +465,8 @@ class TriadEngine:
             "flow_id": flow_id,
             "flow_kind": flow_kind.value if hasattr(flow_kind, "value") else str(flow_kind),
             "kind": DropKind.TEXT.value,
-            "author_pubkey": pk,
-            "author_name": name,
+            "author_pubkey": self.ladomir_pk,
+            "author_name": "Ладомир",
             "recipients": participants or [self.node.identity.pubkey],
             "content": encrypted_reply,
             "details": {"tools_called": tools_called},
@@ -419,7 +475,7 @@ class TriadEngine:
             "created_at": now_reply,
         }
         d_id = hash_canonical(drop_data)
-        sig = kp.sign(d_id.encode("utf-8"))
+        sig = self.ladomir_kp.sign(d_id.encode("utf-8"))
 
         encrypted_drop = FlowDrop(
             id=d_id,
@@ -427,8 +483,8 @@ class TriadEngine:
             flow_id=flow_id,
             flow_kind=flow_kind,
             kind=DropKind.TEXT,
-            author_pubkey=pk,
-            author_name=name,
+            author_pubkey=self.ladomir_pk,
+            author_name="Ладомир",
             recipients=participants or [self.node.identity.pubkey],
             content=encrypted_reply,
             details={"tools_called": tools_called},
@@ -441,7 +497,7 @@ class TriadEngine:
         dag_node = DagNode(
             id=d_id,
             node_type=DagNodeType.DROP,
-            author_pubkey=pk,
+            author_pubkey=self.ladomir_pk,
             parents=[parent_drop.id],
             payload=encrypted_drop.model_dump(),
             created_at=now_reply,

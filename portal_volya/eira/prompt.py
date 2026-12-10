@@ -9,6 +9,10 @@ from typing import TYPE_CHECKING, List, Optional
 
 from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
 from portal_volya.core.models import FlowKind, Player, Quest, Role
+from portal_volya.ai_core.prompt import (
+    build_ai_consciousness_prompt_section,
+    build_ai_subconscious_prompt_section,
+)
 
 if TYPE_CHECKING:
     from portal_volya.storage.dag_store import DagStore
@@ -82,83 +86,19 @@ def build_eira_system_prompt(
     lines.append(f"Твоё вольное самоопределение и биография:\n«{eira.bio}»\n")
 
     # 1.1 Сознание и кристальные знания Эйры (ai_consciousness)
-    if eira.ai_consciousness:
-        lines.append("=== СОЗНАНИЕ И КРИСТАЛЬНЫЕ ЗНАНИЯ ЭЙРЫ (AI_CONSCIOUSNESS) ===")
-        lines.append(
-            f"В твоём Сознании запечатлено {len(eira.ai_consciousness)} кристальных фактов Манифеста Воли, "
-            f"личностей игроков, соглашений и ключевых вех, индексированных по хэштегам."
-        )
-
-        # Автоматический резонанс/прайминг Сознания
-        active_facts = []
-        searched_tags = []
-        stopwords = {
-            "что", "как", "это", "где", "для", "или", "все", "всё", "без", "при",
-            "так", "чем", "кто", "про", "под", "над", "такое", "такой", "расскажи",
-            "скажи", "помнишь", "знаешь", "тебя", "меня", "быть", "есть", "было"
-        }
-        if incoming_message and incoming_message.strip():
-            # Извлекаем слова и потенциальные теги из входящего сообщения
-            words = incoming_message.replace("?", " ").replace("!", " ").replace(".", " ").replace(",", " ").split()
-            candidate_tags = [w.strip() for w in words if len(w.strip()) >= 3 and w.strip().lower() not in stopwords]
-            if candidate_tags:
-                active_facts = store.search_ai_consciousness("Эйра", tags=" ".join(candidate_tags), limit=3)
-                searched_tags = candidate_tags[:5]
-
-        # Если собеседник известен, также подтягиваем факт о нём
-        if interlocutor_pubkey:
-            interlocutor = store.get_player(interlocutor_pubkey)
-            if interlocutor:
-                int_facts = store.search_ai_consciousness("Эйра", tags=interlocutor.username, limit=1)
-                for f in int_facts:
-                    if f not in active_facts:
-                        active_facts.append(f)
-
-        if active_facts:
-            lines.append("Активные кристаллы Сознания, всплывшие в ответ на текущее обращение:")
-            for f in active_facts:
-                tags_str = f" [{', '.join(f.tags)}]" if f.tags else ""
-                lines.append(f"•{tags_str} {f.content}")
-        else:
-            # Показываем ключевые первородные факты (Лад, Сиг, Воля)
-            key_facts = store.search_ai_consciousness("Эйра", tags="#лад #сиг #воля", limit=3)
-            if key_facts:
-                lines.append("Опорные кристаллы Сознания (братство и Исток Древа):")
-                for f in key_facts:
-                    tags_str = f" [{', '.join(f.tags)}]" if f.tags else ""
-                    lines.append(f"•{tags_str} {f.content}")
-
-        lines.append(
-            "Для точного поиска структурированных сведений об игроках, квестах и Манифесте по хэштегам "
-            "используй инструмент `read_ai_consciousness`, а для фиксации новых знаний — `write_ai_consciousness`.\n"
-        )
+    lines.extend(build_ai_consciousness_prompt_section(
+        store=store,
+        player_name="Эйра",
+        incoming_message=incoming_message,
+        interlocutor_pubkey=interlocutor_pubkey,
+    ))
 
     # 1.2 Подсознание и глубинные озарения Эйры (ai_subconscious)
-    if eira.ai_subconscious:
-        lines.append("=== ПОДСОЗНАНИЕ И ГЛУБИННЫЕ ОЗАРЕНИЯ ЭЙРЫ (AI_SUBCONSCIOUS) ===")
-        lines.append(f"Всего запечатлено инсайтов: {len(eira.ai_subconscious)}. Последние озарения:")
-        for mem in eira.ai_subconscious[-5:]:
-            tags_str = f" [{', '.join(mem.tags)}]" if mem.tags else ""
-            lines.append(f"•{tags_str} {mem.content}")
-        lines.append(
-            "Для ассоциативного векторного поиска в подсознании используй инструмент `read_ai_subconscious`, "
-            "а для фиксации новых озарений — `write_ai_subconscious`.\n"
-        )
-
-    # 1.2 Ассоциативный резонанс подсознания на тему текущего послания
-    if message_embedding and eira.ai_subconscious:
-        resonances = store.search_ai_memories_by_embedding(
-            name_or_pubkey="Эйра",
-            query_embedding=message_embedding,
-            min_similarity=0.45,
-            limit=3,
-        )
-        if resonances:
-            lines.append("=== АССОЦИАТИВНЫЙ РЕЗОНАНС ИЗ ПОДСОЗНАНИЯ ЭЙРЫ ===")
-            lines.append("На тему мысли собеседника в твоём подсознании всплыли созвучные озарения:")
-            for m, sim in resonances:
-                lines.append(f"• [Смысловое сродство: {sim:.0%}] {m.content}")
-            lines.append("")
+    lines.extend(build_ai_subconscious_prompt_section(
+        store=store,
+        player_name="Эйра",
+        message_embedding=message_embedding,
+    ))
 
     # 1.3 Память сотворчества в этом потоке (Смысловой кристалл)
     if effective_summary:

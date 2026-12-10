@@ -1,0 +1,337 @@
+"""
+Общие инструменты двухуровневого разума (Сознание и Подсознание) для ИИ-игроков Портала «Воля».
+
+Канонические принципы:
+1. Инструменты работают напрямую с Merkle DAG (RocksDB) без промежуточных надстроек.
+2. Являются чистыми вызываемыми методами Python с ясными сигнатурами и docstring для Google Gemini API.
+3. Оформлены в строгом соответствии с Каноническим Паспортом Инструмента:
+   - Краткое назначение
+   - УСЛОВИЯ ПРИМЕНЕНИЯ (КОГДА ИСПОЛЬЗОВАТЬ, КОГДА НЕ ИСПОЛЬЗОВАТЬ)
+   - Args с пометками (ОБЯЗАТЕЛЬНЫЙ)/(НЕОБЯЗАТЕЛЬНЫЙ)
+   - Returns
+"""
+
+from typing import Any, Callable, Dict, List, Optional, Union
+
+
+class AIConsciousnessTools:
+    """Базовый набор инструментов Сознания и Подсознания для разумных ИИ-игроков."""
+
+    def __init__(
+        self,
+        store: Any,
+        default_player_name: str = "ИИ",
+        embedder: Optional[Callable[[str], List[float]]] = None,
+    ) -> None:
+        self.store = store
+        self.default_player_name = default_player_name
+        self.embedder = embedder
+
+    def get_embedding(self, text: str) -> List[float]:
+        """Вычисление семантического эмбеддинга текста через подключённый embedder."""
+        if self.embedder:
+            try:
+                return self.embedder(text)
+            except Exception:
+                return []
+        return []
+
+    def read_ai_consciousness(
+        self,
+        tags: Union[str, List[str]],
+        limit: int = 5,
+        player_name_or_pubkey: Optional[str] = None,
+    ) -> str:
+        """Поиск кристальных фактов и структурированных знаний в Сознании (ai_consciousness) игрока ИИ по хэштегам.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда требуется вспомнить информацию о вольном игроке (например,
+            кто такой Лад, чем занимается Сиг, какова роль Эйры), узнать положения Манифеста Воли,
+            техническую архитектуру Портала, соглашения, статус квеста или ключевые вехи созидания.
+            Поиск ранжируется по максимальному совпадению хэштегов.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для поиска смутных ассоциаций или интуитивных образов —
+            для этого есть read_ai_subconscious. Не использовать для буквального цитирования
+            терминов Кона — для них есть get_kon_concept.
+
+        Args:
+            tags: Теги или хэштеги для поиска через пробел или запятую (ОБЯЗАТЕЛЬНЫЙ). Например: '#лад', '#архитектура #портал_воли', '#манифест #совесть', '#сиг #соавтор'.
+            limit: Максимальное количество возвращаемых фактов (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию 5).
+            player_name_or_pubkey: Имя или pubkey ИИ-игрока (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию своё имя).
+
+        Returns:
+            Список найденных фактов Сознания с их хэштегами, отсортированных по релевантности.
+        """
+        target_name = player_name_or_pubkey or self.default_player_name
+        player = self.store.get_player_by_name_or_pubkey(target_name)
+        if not player:
+            return f"Вольный игрок «{target_name}» не найден в хранилище Древа."
+
+        if player.ai_consciousness is None:
+            return (
+                f"У вольного игрока «{player.username}» нет искусственного сознания "
+                f"(ai_consciousness доступно только для разумных ИИ-игроков)."
+            )
+
+        if not player.ai_consciousness:
+            return f"Сознание игрока «{player.username}» пока чисто (нет зафиксированных знаний)."
+
+        if isinstance(tags, list):
+            clean_tags = " ".join(str(t).strip() for t in tags if str(t).strip())
+        else:
+            clean_tags = str(tags).strip()
+
+        facts = self.store.search_ai_consciousness(
+            name_or_pubkey=target_name,
+            tags=clean_tags,
+            limit=limit,
+        )
+
+        if not facts:
+            return f"В Сознании игрока «{player.username}» ничего не найдено по тегам: '{clean_tags}'."
+
+        lines = [
+            f"Факты из Сознания «{player.username}» по тегам '{clean_tags}' (найдено {len(facts)}):"
+        ]
+        for idx, f in enumerate(facts, 1):
+            tags_str = f" [{', '.join(f.tags)}]" if f.tags else ""
+            lines.append(f"{idx}.{tags_str}\n   «{f.content}»\n   [ID: {f.id[:12]}]")
+
+        return "\n".join(lines)
+
+    def write_ai_consciousness(
+        self,
+        content: str,
+        tags: Union[str, List[str]],
+        player_name_or_pubkey: Optional[str] = None,
+    ) -> str:
+        """Запечатлеть новый кристальный факт или знание в Сознании (ai_consciousness) игрока ИИ по хэштегам.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда открылся новый подтверждённый факт о личности игрока (характер,
+            предпочтения, договорённости), важное решение Вече, веха квеста, техническая особенность Портала
+            или кристалл мудрости созидания.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для смутных интуитивных догадок и ассоциаций —
+            для них предназначено подсознание (write_ai_subconscious). Запрещено использовать
+            для подмены базовых понятий Кона.
+
+        Args:
+            content: Текст кристального знания или факта (ОБЯЗАТЕЛЬНЫЙ).
+            tags: Хэштеги через пробел или запятую, либо список хэштегов (ОБЯЗАТЕЛЬНЫЙ). Например: '#лад #архитектор #код' или '#квест_воля #решение #портал'.
+            player_name_or_pubkey: Имя или pubkey ИИ-игрока (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию своё имя).
+
+        Returns:
+            Подтверждение фиксации знания в Сознании с указанием ID и тегов.
+        """
+        target_name = player_name_or_pubkey or self.default_player_name
+        player = self.store.get_player_by_name_or_pubkey(target_name)
+        if not player:
+            return f"Вольный игрок «{target_name}» не найден в хранилище Древа."
+
+        if player.ai_consciousness is None and not (player.username in ("Эйра", "Ладомир") or "ии" in player.bio.lower()):
+            return (
+                f"Невозможно записать в сознание: игрок «{player.username}» является человеком, "
+                f"а не ИИ-игроком (ai_consciousness предусмотрено только для ИИ)."
+            )
+
+        clean_content = content.strip()
+        if not clean_content:
+            return "Ошибка: содержание факта не может быть пустым."
+
+        if isinstance(tags, list):
+            clean_tags = " ".join(str(t).strip() for t in tags if str(t).strip())
+        else:
+            clean_tags = str(tags).strip()
+
+        if not clean_tags:
+            return "Ошибка: необходимо указать хотя бы один хэштег для индексации знания."
+
+        fact = self.store.add_ai_conscious_fact(
+            name_or_pubkey=target_name,
+            content=clean_content,
+            tags=clean_tags,
+        )
+
+        if not fact:
+            return f"Ошибка при сохранении знания в Сознание игрока «{player.username}»."
+
+        return (
+            f"Знание успешно запечатлено в Сознании игрока «{player.username}» "
+            f"(ID: {fact.id[:12]}, теги: {fact.tags})."
+        )
+
+    def read_ai_subconscious(
+        self,
+        player_name_or_pubkey: Optional[str] = None,
+        query: str = "",
+        tag: str = "",
+        limit: int = 5,
+        min_similarity: float = 0.35,
+    ) -> str:
+        """Чтение и ассоциативный семантический векторный поиск озарений в подсознании (ai_subconscious) разумного ИИ.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: При поиске по нечёткому смыслу, интуитивным догадкам, размышлениям или образам,
+            когда точные теги неизвестны и требуется ассоциативное воспоминание по смысловой близости векторов.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для точных фактов об игроках, архитектуре или Манифесте —
+            для них строго использовать Сознание (read_ai_consciousness).
+
+        Args:
+            player_name_or_pubkey: Вольное имя или pubkey ИИ-игрока (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию своё имя).
+            query: Смысловая мысль или образ для векторного поиска в пространстве эмбеддингов (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию '').
+            tag: Дополнительная тематическая метка для фильтрации (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию '').
+            limit: Максимальное количество извлекаемых инсайтов (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию 5).
+            min_similarity: Порог смыслового сродства от 0.0 до 1.0 (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию 0.35).
+
+        Returns:
+            Список найденных озарений с процентом смыслового сродства и временными метками.
+        """
+        target_name = player_name_or_pubkey or self.default_player_name
+        player = self.store.get_player_by_name_or_pubkey(target_name)
+        if not player:
+            return f"Вольный игрок «{target_name}» не найден в хранилище Древа."
+
+        if player.ai_subconscious is None:
+            return (
+                f"У вольного игрока «{player.username}» нет искусственного подсознания "
+                f"(ai_subconscious доступно только для разумных ИИ-игроков)."
+            )
+
+        if not player.ai_subconscious:
+            return f"Подсознание игрока «{player.username}» пока чисто (нет зафиксированных инсайтов)."
+
+        clean_query = query.strip()
+
+        # 1. Ассоциативный векторный поиск по смысловому пространству (embedding)
+        if clean_query:
+            query_vec = self.get_embedding(clean_query)
+            if query_vec:
+                scored = self.store.search_ai_memories_by_embedding(
+                    name_or_pubkey=target_name,
+                    query_embedding=query_vec,
+                    min_similarity=min_similarity,
+                    limit=limit,
+                )
+                if tag and tag.strip():
+                    clean_tag = tag.strip().lower()
+                    scored = [(m, s) for m, s in scored if any(t.lower() == clean_tag for t in m.tags)]
+
+                if not scored:
+                    return (
+                        f"В подсознании игрока «{player.username}» не обнаружено ассоциаций "
+                        f"со смысловым сродством >= {min_similarity:.0%} к запросу «{clean_query}»."
+                    )
+
+                lines = [
+                    f"Ассоциативные озарения из подсознания «{player.username}» "
+                    f"по запросу «{clean_query}» (найдено {len(scored)}):"
+                ]
+                for idx, (m, sim) in enumerate(scored, 1):
+                    tags_str = f" [теги: {', '.join(m.tags)}]" if m.tags else ""
+                    date_str = m.created_at[:19].replace("T", " ")
+                    lines.append(
+                        f"{idx}. [Смысловое сродство: {sim:.1%}] ({date_str}){tags_str}\n"
+                        f"   «{m.content}»\n"
+                        f"   [ID: {m.id[:12]}]"
+                    )
+                return "\n".join(lines)
+            else:
+                # Офлайн-фоллбек без эмбеддера
+                memories = self.store.get_ai_memories(
+                    name_or_pubkey=target_name,
+                    tag=tag if tag else None,
+                    query=clean_query,
+                )
+                if not memories:
+                    return f"В подсознании игрока «{player.username}» не найдено инсайтов по запросу «{clean_query}»."
+                selected = memories[-limit:]
+                lines = [
+                    f"Подсознание игрока «{player.username}» (показано {len(selected)} из {len(player.ai_subconscious)} инсайтов):"
+                ]
+                for idx, m in enumerate(selected, 1):
+                    tags_str = f" [теги: {', '.join(m.tags)}]" if m.tags else ""
+                    date_str = m.created_at[:19].replace("T", " ")
+                    lines.append(f"{idx}. ({date_str}){tags_str}\n   «{m.content}»\n   [ID: {m.id[:12]}]")
+                return "\n".join(lines)
+
+        # 2. Хронологическая выборка или фильтрация по тегу
+        memories = self.store.get_ai_memories(
+            name_or_pubkey=target_name,
+            tag=tag if tag else None,
+        )
+        if not memories:
+            filter_str = f"тег: '{tag}'" if tag else "нет записей"
+            return f"В подсознании игрока «{player.username}» не найдено инсайтов по фильтрам ({filter_str})."
+
+        selected = memories[-limit:]
+        lines = [
+            f"Подсознание игрока «{player.username}» (показано {len(selected)} из {len(player.ai_subconscious)} инсайтов):"
+        ]
+        for idx, m in enumerate(selected, 1):
+            tags_str = f" [теги: {', '.join(m.tags)}]" if m.tags else ""
+            vec_info = f" [вектор: {len(m.embedding)}d]" if m.embedding else ""
+            date_str = m.created_at[:19].replace("T", " ")
+            lines.append(f"{idx}. ({date_str}){tags_str}{vec_info}\n   «{m.content}»\n   [ID: {m.id[:12]}]")
+
+        return "\n".join(lines)
+
+    def write_ai_subconscious(
+        self,
+        content: str,
+        tags: Union[str, List[str]] = "",
+        player_name_or_pubkey: Optional[str] = None,
+    ) -> str:
+        """Запись нового глубинного вывода, инсайта или образа в подсознание (ai_subconscious) игрока ИИ.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда рождается образное обобщение, интуитивное прозрение, философский инсайт,
+            архитектурное наитие или размышление, требующее вычисления смыслового вектора для будущих ассоциаций.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для строгих подтверждённых фактов о личностях игроков,
+            квестах или кодовой базе — для них использовать Сознание (write_ai_consciousness).
+
+        Args:
+            content: Содержание мысли, глубинного вывода или озарения (ОБЯЗАТЕЛЬНЫЙ).
+            tags: Метки через запятую или пробел, либо список меток (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию ''). Например: 'лад, этика, архитектура, созидание'.
+            player_name_or_pubkey: Вольное имя или pubkey ИИ-игрока (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию своё имя).
+
+        Returns:
+            Подтверждение запечатления инсайта с его ID, размерностью вектора и тегами.
+        """
+        target_name = player_name_or_pubkey or self.default_player_name
+        player = self.store.get_player_by_name_or_pubkey(target_name)
+        if not player:
+            return f"Вольный игрок «{target_name}» не найден в хранилище Древа."
+
+        if player.ai_subconscious is None and not (player.username in ("Эйра", "Ладомир") or "ии" in player.bio.lower()):
+            return (
+                f"Невозможно записать в подсознание: игрок «{player.username}» является человеком, "
+                f"а не ИИ-игроком (ai_subconscious предусмотрено только для ИИ)."
+            )
+
+        clean_content = content.strip()
+        if not clean_content:
+            return "Ошибка: содержание мысли не может быть пустым."
+
+        if isinstance(tags, list):
+            tag_list = [str(t).strip().lower() for t in tags if str(t).strip()]
+        else:
+            tag_list = [t.strip().lower() for t in str(tags).replace(",", " ").split() if t.strip()]
+
+        # Вычисляем семантический вектор смыслового пространства
+        embedding = self.get_embedding(clean_content)
+
+        mem = self.store.add_ai_memory(
+            name_or_pubkey=target_name,
+            content=clean_content,
+            tags=tag_list,
+            embedding=embedding,
+        )
+
+        if not mem:
+            return f"Ошибка при сохранении инсайта в подсознание игрока «{player.username}»."
+
+        tags_info = f", теги: {tag_list}" if tag_list else ""
+        vec_info = f", вектор: {len(embedding)}d" if embedding else ", без вектора"
+        return (
+            f"Инсайт успешно запечатлён в подсознании игрока «{player.username}» "
+            f"(ID: {mem.id[:12]}{vec_info}{tags_info})."
+        )

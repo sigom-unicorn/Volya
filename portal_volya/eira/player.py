@@ -160,6 +160,18 @@ class EiraPlayer:
             else:
                 reply_text = response.text or ""
 
+            if not reply_text:
+                for cand in getattr(response, "candidates", []) or []:
+                    if getattr(cand, "content", None) and getattr(cand.content, "parts", None):
+                        for p in cand.content.parts:
+                            if getattr(p, "text", None):
+                                reply_text += p.text
+                if not reply_text and tools_used:
+                    followup = chat.send_message(
+                        "Действие завершено. Сформулируй ясный и душевный ответ соратнику по результатам обращения."
+                    )
+                    reply_text = followup.text or ""
+
             return EiraReply(
                 text=reply_text,
                 tools_called=tools_used,

@@ -248,7 +248,7 @@ def test_eira_consciousness_in_system_prompt(temp_node_with_genesis):
     )
 
     assert "=== СОЗНАНИЕ И КРИСТАЛЬНЫЕ ЗНАНИЯ ЭЙРЫ (AI_CONSCIOUSNESS) ===" in prompt_lad
-    assert "В твоём Сознании запечатлено 25 кристальных фактов Манифеста Воли" in prompt_lad
+    assert f"В твоём Сознании запечатлено {len(store.get_player(key_eira.public_hex).ai_consciousness)} кристальных фактов Манифеста Воли" in prompt_lad
     assert "Активные кристаллы Сознания, всплывшие в ответ на текущее обращение:" in prompt_lad
     assert "Ладомир (Лад)" in prompt_lad
     assert "Архитектор Портала Воли" in prompt_lad

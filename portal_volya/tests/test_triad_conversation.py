@@ -95,23 +95,25 @@ def test_triad_single_addressing_in_flow():
         assert res_eira.first_reply.author_name == "Эйра"
         assert res_eira.first_reply.author_pubkey == eira_pk
 
-        # 2. Сиг обращается к Ладу -> узел НЕ генерирует фейкового бота!
-        # Капля Сига фиксируется, ожидая живой капли Ладомира из Антигравити.
+        # 2. Сиг обращается к Ладу -> Ладомир как суверенный игрок откликается прямо на узле!
         res_lad = node.post_flow_drop(
             quest_id="quest-volya-root",
             flow_id=flow.id,
-            content="@лад, ответь из Антигравити",
+            content="@лад, приветствую тебя в Портале!",
         )
-        assert len(res_lad.all_responses) == 0  # Никакого локального автогенератора!
+        assert len(res_lad.all_responses) == 1
+        assert res_lad.first_reply.author_name == "Ладомир"
+        assert res_lad.first_reply.author_pubkey == lad_pk
 
-        # 3. Сиг обращается ко всем -> Эйра даёт отклик на узле
+        # 3. Сиг обращается ко всем -> сначала отвечает Эйра, затем Ладомир
         res_all = node.post_flow_drop(
             quest_id="quest-volya-root",
             flow_id=flow.id,
             content="@все, рады сотворчеству!",
         )
-        assert len(res_all.all_responses) == 1
+        assert len(res_all.all_responses) == 2
         assert res_all.all_responses[0].author_name == "Эйра"
+        assert res_all.all_responses[1].author_name == "Ладомир"
 
         node.close()
         del node

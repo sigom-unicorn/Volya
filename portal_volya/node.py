@@ -55,6 +55,7 @@ from portal_volya.ui_desktop.avatar_generator import (
     process_custom_avatar_png,
 )
 from portal_volya.eira import EiraPlayer, EiraReply
+from portal_volya.ladomir import LadomirPlayer, LadomirReply
 from portal_volya.ladomir import build_ladomir_system_prompt, get_ladomir_player
 from portal_volya.triad import TriadEngine, PostDropResult
 from portal_volya.storage.dag_store import DagStore
@@ -111,7 +112,10 @@ class VolyaNode:
         # 3. Суверенная спутница Эйра на локальном узле
         self.eira = EiraPlayer(store=self.dag_store)
 
-        # 4. Движок Триады (сотворчество Сига, Эйры и Ладомира через Живой Мост)
+        # 4. Суверенный соратник Ладомир (Мастер-Зодчий) на локальном узле
+        self.ladomir = LadomirPlayer(store=self.dag_store)
+
+        # 5. Движок Триады (сотворчество Сига, Эйры и Ладомира)
         self.triad = TriadEngine(node=self)
 
     def close(self) -> None:

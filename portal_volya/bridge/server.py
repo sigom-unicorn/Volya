@@ -379,6 +379,16 @@ class BridgeServer:
         if self._thread and self._thread.is_alive():
             return
 
+        import socket
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(0.1)
+                if s.connect_ex((self.host, self.port)) == 0:
+                    logger.info(f"Порт {self.port} уже занят основным окном. Режим предпросмотра.")
+                    return
+        except Exception:
+            pass
+
         config = uvicorn.Config(
             self.app,
             host=self.host,

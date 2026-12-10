@@ -349,12 +349,8 @@ class VolyaLivingWindow(QMainWindow):
         self.sacred_lock.switch_player_requested.connect(self._on_sacred_switch_player)
         self.sacred_lock.setVisible(not self.is_authenticated)
 
-        # Запуск Живого Моста связи с Ладомиром (Antigravity IPC)
-        try:
-            from portal_volya.bridge import start_bridge_server
-            self.bridge_server = start_bridge_server(self.node, self.quest_tree)
-        except Exception:
-            self.bridge_server = None
+        # Живой Мост связи временно отключён (Ладомир переезжает прямо в Портал)
+        self.bridge_server = None
 
     def is_night(self) -> bool:
         """Определяет, день сейчас или вечер/ночь (по небесному полотну мира или системному времени)."""

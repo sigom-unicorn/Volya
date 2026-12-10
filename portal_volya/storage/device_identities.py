@@ -273,7 +273,7 @@ class DeviceIdentitiesManager:
         Автоматическая сверка локальных идентичностей устройства с реальной базой Merkle DAG (RocksDB).
         Удаляет фантомные и устаревшие тестовые профили, отсутствующие в Древе.
         """
-        if dag_store is None:
+        if dag_store is None or getattr(dag_store, "is_secondary", False):
             return []
 
         pruned_names: list[str] = []

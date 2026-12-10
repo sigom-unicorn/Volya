@@ -84,7 +84,25 @@ class DagStore:
             CF_FLOW_META: Options(),
         }
 
-        self.db = Rdict(str(self.db_path), options=opts, column_families=cfs)
+        self.is_secondary = False
+        self._secondary_dir = None
+        try:
+            self.db = Rdict(str(self.db_path), options=opts, column_families=cfs)
+        except Exception as err:
+            err_str = str(err)
+            if "LOCK" in err_str or "lock" in err_str or "занят другим процессом" in err_str or "busy" in err_str.lower():
+                import tempfile
+                from rocksdict import AccessType
+                self._secondary_dir = tempfile.mkdtemp(prefix="volya_rocksdb_sec_")
+                self.db = Rdict(
+                    str(self.db_path),
+                    options=opts,
+                    column_families=cfs,
+                    access_type=AccessType.secondary(self._secondary_dir),
+                )
+                self.is_secondary = True
+            else:
+                raise
 
         self._cf_nodes = self.db.get_column_family(CF_NODES)
         self._cf_quests = self.db.get_column_family(CF_QUESTS)
@@ -108,8 +126,9 @@ class DagStore:
         self._h_meta = self.db.get_column_family_handle(CF_META)
         self._h_flow_meta = self.db.get_column_family_handle(CF_FLOW_META)
 
-        # Автоматическая проверка и очистка дубликатов имён игроков в летописи
-        self._deduplicate_players()
+        # Автоматическая проверка и очистка дубликатов имён игроков в летописи (только для первичного узла)
+        if not self.is_secondary:
+            self._deduplicate_players()
 
     def _deduplicate_players(self) -> None:
         """Очищает устаревшие дубликаты имён игроков, оставляя запись с наибольшим опытом совести."""
@@ -134,7 +153,8 @@ class DagStore:
         """Безопасное освобождение дескрипторов C++ RocksDB."""
         if hasattr(self, "db") and self.db is not None:
             try:
-                self.db.flush(wait=True)
+                if not getattr(self, "is_secondary", False):
+                    self.db.flush(wait=True)
                 self.db.close()
             except Exception:
                 pass
@@ -160,6 +180,13 @@ class DagStore:
                 self._h_meta = None
                 self._h_flow_meta = None
                 self.db = None
+                if hasattr(self, "_secondary_dir") and self._secondary_dir:
+                    import shutil
+                    try:
+                        shutil.rmtree(self._secondary_dir, ignore_errors=True)
+                    except Exception:
+                        pass
+                    self._secondary_dir = None
                 gc.collect()
 
     def __enter__(self) -> DagStore:
@@ -783,5 +810,9 @@ class DagStore:
         key_eira: Optional[KeyPair] = None,
     ) -> Quest:
         """Делегирование канонической посадки Древа истоку в core.genesis."""
+        if getattr(self, "is_secondary", False):
+            root = self.get_quest("quest-volya-root")
+            if root:
+                return root
         from portal_volya.core.genesis import ensure_genesis_tree
         return ensure_genesis_tree(self, key_sigom, key_ladomir, key_eira)
