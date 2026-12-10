@@ -1,41 +1,31 @@
 """
-Центральный парящий виджет Потока сотворчества (QuestFlowStreamView).
-Отрисовка нити сока Древа: заглавие потока, эфирные капли (без рамок),
-интерактивная капля ввода и создание новых текстовых капель по Кону.
+Живой Поток сотворчества на полотне мира (LivingFlowStreamMixin и FlowDropWorker).
+
+Отрисовка русла потока, сакральной двойной спирали, органических ветвей Безье,
+нанизанных капель мысли, живого скроллинга и фонового отклика Эйры и Ладомира.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QFontMetrics,
-    QIcon,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QRadialGradient,
-    QLinearGradient,
 )
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QApplication, QWidget
 
-from portal_volya.core.models import DropKind, FlowDrop, FlowKind, QuestFlow
+from portal_volya.core.models import DropKind, FlowDrop, FlowKind
 from portal_volya.node import VolyaNode
 from portal_volya.triad.engine import AddressingKind
 from portal_volya.ui_desktop.auth_dialogs import make_circular_pixmap
@@ -79,499 +69,127 @@ class FlowDropWorker(QThread):
             self.failed.emit(str(exc))
 
 
-class EtherealDropItem(QWidget):
+class LivingFlowStreamMixin:
     """
-    Эфирный квант сотворчества в потоке (капля).
-    Полная прозрачность, никаких искусственных рамок и прямоугольных границ.
-    Свои капли — справа (тёплый золотистый оттенок).
-    Капли собеседников/Эйры — слева (с круглой аватаркой игрока).
-    Время капли — снизу справа мелким шрифтом.
+    Миксин полотна QuestTreeHUD для управления и отрисовки живого Потока капель
+    прямо на полотне мира (без отдельных окон).
     """
 
-    def __init__(
-        self,
-        drop: FlowDrop,
-        is_mine: bool,
-        avatar_pixmap: Optional[QPixmap] = None,
-        is_night: bool = True,
-        pending: bool = False,
-        status_text: str = "",
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.drop = drop
-        self.is_mine = is_mine
-        self.avatar_pixmap = avatar_pixmap
-        self.is_night = is_night
-        self.pending = pending
-        self._status_base = status_text or drop.content
-        self._dot_phase = 0
-        self._lbl_content: Optional[QLabel] = None
-        self._anim_timer: Optional[QTimer] = None
-
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self._build_ui()
-
-        if self.pending:
-            self._anim_timer = QTimer(self)
-            self._anim_timer.timeout.connect(self._tick_pending_anim)
-            self._anim_timer.start(420)
-
-    def _tick_pending_anim(self) -> None:
-        self._dot_phase = (self._dot_phase + 1) % 4
-        if self._lbl_content is not None:
-            dots = "." * self._dot_phase
-            self._lbl_content.setText(f"⏳ {self._status_base.rstrip('.')}{dots}")
-
-    def set_status(self, text: str) -> None:
-        """Обновление текста живого статуса внутри капли ожидания."""
-        self._status_base = text.rstrip(".")
-        if self._lbl_content is not None:
-            dots = "." * self._dot_phase
-            self._lbl_content.setText(f"⏳ {self._status_base}{dots}")
-
-    def stop_animation(self) -> None:
-        if self._anim_timer is not None:
-            self._anim_timer.stop()
-            self._anim_timer.deleteLater()
-            self._anim_timer = None
-
-    def _format_time(self, iso_str: str) -> str:
+    def open_flow(self, flow_id: str) -> None:
+        """Открытие выбранного потока сотворчества прямо на полотне мира (без окон)."""
+        self._active_flow_id = flow_id
         try:
-            dt = datetime.fromisoformat(iso_str)
-            return dt.strftime("%H:%M")
+            self._active_flow = self.node.dag_store.get_quest_flow(flow_id)
         except Exception:
-            return ""
-
-    def _build_ui(self) -> None:
-        main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(12, 6, 12, 6)
-        main_layout.setSpacing(10)
-
-        # Контейнер содержимого капли
-        bubble = QFrame(self)
-        bubble.setAttribute(Qt.WA_TranslucentBackground, True)
-        bubble_layout = QVBoxLayout(bubble)
-        bubble_layout.setContentsMargins(12, 8, 12, 6)
-        bubble_layout.setSpacing(4)
-
-        # Текст мысли/капли
-        initial_text = f"⏳ {self._status_base.rstrip('.')}" if self.pending else self.drop.content
-        lbl_content = QLabel(initial_text, bubble)
-        lbl_content.setWordWrap(True)
-        lbl_content.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self._lbl_content = lbl_content
-
-        # Время внизу справа (в режиме ожидания скрыто)
-        time_str = "" if self.pending else self._format_time(self.drop.created_at)
-        lbl_time = QLabel(time_str, bubble)
-        lbl_time.setVisible(not self.pending)
-        lbl_time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        lbl_time.setStyleSheet("font-size: 10px; color: rgba(255, 255, 255, 0.42); font-family: sans-serif;")
-
-        # Цвета в ладу с суточным циклом (днем - золотистые, ночью - лунные)
-        text_color = "#fef08a" if not self.is_night else "#f1f5f9"
-        time_color = "rgba(254, 240, 138, 0.68)" if not self.is_night else "rgba(148, 163, 184, 0.70)"
-        bg_bubble = "rgba(18, 26, 44, 0.78)" if not self.is_night else "rgba(14, 20, 36, 0.78)"
-
-        lbl_content.setStyleSheet(f"""
-            font-family: 'Georgia', serif;
-            font-size: 13.5px;
-            color: {text_color};
-            line-height: 1.45;
-            background: transparent;
-        """)
-        lbl_time.setStyleSheet(f"font-size: 10px; color: {time_color}; font-family: sans-serif;")
-        bubble.setStyleSheet(f"""
-            QFrame {{
-                background: {bg_bubble};
-                border-radius: 12px;
-            }}
-        """)
-
-        if self.is_mine:
-            # Своя капля (справа)
-            main_layout.addStretch(1)
-            bubble_layout.addWidget(lbl_content)
-            bubble_layout.addWidget(lbl_time)
-            main_layout.addWidget(bubble, 0)
-        else:
-            # Чужая капля / Эйра (слева с аватаркой)
-            avatar_lbl = QLabel(self)
-            avatar_lbl.setFixedSize(32, 32)
-            if self.avatar_pixmap and not self.avatar_pixmap.isNull():
-                avatar_lbl.setPixmap(self.avatar_pixmap.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            else:
-                raw_png = generate_default_avatar_png(self.drop.author_name, size=64)
-                pix = make_circular_pixmap(raw_png, 32)
-                avatar_lbl.setPixmap(pix)
-
-            main_layout.addWidget(avatar_lbl, 0, Qt.AlignTop)
-            bubble_layout.addWidget(lbl_content)
-            bubble_layout.addWidget(lbl_time)
-            main_layout.addWidget(bubble, 0)
-            main_layout.addStretch(1)
-
-
-class DropCreatorControl(QWidget):
-    """
-    Парящий орган добавления капли в поток:
-    1. По центру внизу — символ капли сока Древа (💧).
-    2. При наведении — распускается сегментированная окружность (виды капель: Текст, Ресурс...).
-    3. При клике на «Текст» — вправо плавно вырастает поле ввода.
-    4. При активизации поля — справа от него рождается дуга с окружностью и символом ✔.
-    5. Клик по ✔ или нажатие Enter — вливает каплю в поток!
-    """
-
-    drop_submitted = Signal(str)  # content
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setMouseTracking(True)
-        self.setFixedHeight(56)
-
-        # Состояния интерактива
-        self._hovered_drop_glyph: bool = False
-        self._wheel_expanded: bool = False
-        self._text_input_visible: bool = False
-        self._hovered_segment: Optional[str] = None  # 'text' | 'audio' | 'artifact'
-        self._check_circle_hovered: bool = False
-
-        self._build_ui()
-
-    def _build_ui(self) -> None:
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 4, 16, 4)
-        layout.setSpacing(12)
-
-        # Пустой отступ слева для центрирования символа капли
-        self.left_spacer = layout.addStretch(1)
-
-        # Кнопка-глиф капли
-        self.btn_glyph = QPushButton("💧", self)
-        self.btn_glyph.setFixedSize(38, 38)
-        self.btn_glyph.setCursor(Qt.PointingHandCursor)
-        self.btn_glyph.setStyleSheet("""
-            QPushButton {
-                background: rgba(255, 255, 255, 0.12);
-                border: 1.5px solid rgba(254, 240, 138, 0.65);
-                border-radius: 19px;
-                font-size: 17px;
-                color: #fef08a;
-            }
-            QPushButton:hover {
-                background: rgba(254, 240, 138, 0.25);
-                border: 1.5px solid rgba(254, 240, 138, 0.95);
-            }
-        """)
-        self.btn_glyph.clicked.connect(self._on_glyph_clicked)
-        layout.addWidget(self.btn_glyph, 0, Qt.AlignCenter)
-
-        # Поле ввода текста капли (появляется справа при выборе сегмента «Текст»)
-        self.input_text = QLineEdit(self)
-        self.input_text.setPlaceholderText("Влей каплю своей мысли в Поток...")
-        self.input_text.setFixedHeight(36)
-        self.input_text.setMinimumWidth(340)
-        self.input_text.setMaximumWidth(480)
-        self.input_text.setStyleSheet("""
-            QLineEdit {
-                background: rgba(14, 20, 36, 0.85);
-                border: 1.5px solid rgba(254, 240, 138, 0.45);
-                border-radius: 18px;
-                padding: 4px 16px;
-                color: #f8fafc;
-                font-family: 'Georgia', serif;
-                font-size: 13.5px;
-            }
-            QLineEdit:focus {
-                border: 1.5px solid rgba(254, 240, 138, 0.90);
-                background: rgba(14, 20, 36, 0.95);
-            }
-        """)
-        self.input_text.returnPressed.connect(self._on_submit)
-        self.input_text.textChanged.connect(self._on_text_changed)
-        self.input_text.setVisible(False)
-        layout.addWidget(self.input_text, 0, Qt.AlignCenter)
-
-        # Кнопка отправки ✔ (на дуге справа от поля ввода)
-        self.btn_submit = QPushButton("✔", self)
-        self.btn_submit.setFixedSize(32, 32)
-        self.btn_submit.setCursor(Qt.PointingHandCursor)
-        self.btn_submit.setStyleSheet("""
-            QPushButton {
-                background: rgba(234, 179, 8, 0.22);
-                border: 1.5px solid rgba(254, 240, 138, 0.75);
-                border-radius: 16px;
-                font-size: 14px;
-                font-weight: bold;
-                color: #fef08a;
-            }
-            QPushButton:hover {
-                background: rgba(234, 179, 8, 0.45);
-                border: 1.5px solid #ffffff;
-                color: #ffffff;
-            }
-        """)
-        self.btn_submit.clicked.connect(self._on_submit)
-        self.btn_submit.setVisible(False)
-        layout.addWidget(self.btn_submit, 0, Qt.AlignCenter)
-
-        self.right_spacer = layout.addStretch(1)
-
-    def _on_glyph_clicked(self) -> None:
-        """Переключение показа поля ввода текстовой капли."""
-        self._text_input_visible = not self._text_input_visible
-        self.input_text.setVisible(self._text_input_visible)
-        if self._text_input_visible:
-            self.input_text.setFocus()
-            self.btn_submit.setVisible(True)
-        else:
-            self.btn_submit.setVisible(False)
+            self._active_flow = None
+        self._flow_menu_mode = "none"
+        self._flow_input_active = False
+        self._load_active_flow_drops()
+        self.flow_title_input.setVisible(False)
+        self.flow_drop_input.setVisible(False)
+        self.flow_drop_input.setText("")
+        self._scroll_to_flow_bottom()
         self.update()
 
-    def _on_text_changed(self, text: str) -> None:
-        self.btn_submit.setVisible(bool(text.strip()))
+    def close_active_flow(self) -> None:
+        """Закрытие открытого потока капель по клику на двойную спираль."""
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
+        self._active_flow_id = None
+        self._active_flow = None
+        self._active_flow_drops.clear()
+        self._flow_input_active = False
+        self.flow_drop_input.setVisible(False)
+        self.update()
 
-    def _on_submit(self) -> None:
-        text = self.input_text.text().strip()
-        if text:
-            self.drop_submitted.emit(text)
-            self.input_text.clear()
-
-
-class QuestFlowStreamView(QFrame):
-    """
-    Центральный парящий виджет Потока квеста:
-    - Сверху: наименование потока и форма (Диалог / Беседа).
-    - По центру: прозрачный свиток капель сока Древа без рамок.
-    - Внизу: символ капли сока и поле ввода новой капли.
-    """
-
-    close_requested = Signal()
-
-    def __init__(self, node: VolyaNode, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.node = node
-        self.current_flow: Optional[QuestFlow] = None
-        self._avatar_cache: dict[str, QPixmap] = {}
-        self._active_worker: Optional[FlowDropWorker] = None
-        self._pending_item: Optional[EtherealDropItem] = None
-
-        self.setObjectName("questFlowStream")
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self._build_ui()
-
-    def _build_ui(self) -> None:
-        # Glassmorphic прозрачное парящее полотно по центру
-        self.setStyleSheet("""
-            #questFlowStream {
-                background: rgba(10, 16, 28, 0.82);
-                border: 1.5px solid rgba(255, 255, 255, 0.16);
-                border-radius: 24px;
-            }
-        """)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(10)
-
-        # 1. Верхняя планка: Заглавие потока + крестик сворачивания
-        header_bar = QHBoxLayout()
-        header_bar.setContentsMargins(8, 0, 8, 4)
-
-        info_box = QVBoxLayout()
-        info_box.setSpacing(2)
-
-        self.lbl_title = QLabel("Поток сотворчества", self)
-        self.lbl_title.setStyleSheet("""
-            font-family: 'Georgia', serif;
-            font-size: 17px;
-            font-weight: bold;
-            color: #f8fafc;
-            background: transparent;
-        """)
-        self.lbl_subtitle = QLabel("Диалог по Кону", self)
-        self.lbl_subtitle.setStyleSheet("""
-            font-family: sans-serif;
-            font-size: 11px;
-            color: rgba(254, 240, 138, 0.75);
-            background: transparent;
-        """)
-        info_box.addWidget(self.lbl_title)
-        info_box.addWidget(self.lbl_subtitle)
-        header_bar.addLayout(info_box, 1)
-
-        # Кнопка закрытия
-        btn_close = QPushButton("✕", self)
-        btn_close.setFixedSize(28, 28)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setStyleSheet("""
-            QPushButton {
-                background: rgba(255, 255, 255, 0.08);
-                border: 1px solid rgba(255, 255, 255, 0.15);
-                border-radius: 14px;
-                color: rgba(255, 255, 255, 0.65);
-                font-size: 12px;
-            }
-            QPushButton:hover {
-                background: rgba(239, 68, 68, 0.35);
-                border-color: #ef4444;
-                color: #ffffff;
-            }
-        """)
-        btn_close.clicked.connect(self.close_requested.emit)
-        header_bar.addWidget(btn_close, 0, Qt.AlignTop)
-        layout.addLayout(header_bar)
-
-        # Тонкая разделительная золотистая нить под шапкой
-        sep = QFrame(self)
-        sep.setFixedHeight(1)
-        sep.setStyleSheet("background: rgba(254, 240, 138, 0.20);")
-        layout.addWidget(sep)
-
-        # 2. Область прокрутки капель
-        self.scroll_area = QScrollArea(self)
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.scroll_area.viewport().setAttribute(Qt.WA_TranslucentBackground, True)
-        self.scroll_area.viewport().setStyleSheet("background: transparent;")
-        self.scroll_area.setStyleSheet("""
-            QScrollArea, QScrollArea > QWidget > QWidget {
-                background: transparent;
-                border: none;
-            }
-            QScrollBar:vertical {
-                background: rgba(255, 255, 255, 0.05);
-                width: 6px;
-                border-radius: 3px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(254, 240, 138, 0.35);
-                border-radius: 3px;
-                min-height: 20px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: rgba(254, 240, 138, 0.65);
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-        """)
-
-        self.drops_container = QWidget()
-        self.drops_container.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.drops_layout = QVBoxLayout(self.drops_container)
-        self.drops_layout.setContentsMargins(4, 8, 4, 8)
-        self.drops_layout.setSpacing(10)
-        self.drops_layout.addStretch(1)
-
-        self.scroll_area.setWidget(self.drops_container)
-        layout.addWidget(self.scroll_area, 1)
-
-        # 3. Нижний парящий орган добавления капли
-        self.drop_creator = DropCreatorControl(self)
-        self.drop_creator.drop_submitted.connect(self._on_drop_submitted)
-        layout.addWidget(self.drop_creator, 0)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-
-        # Тёмная глубинная стеклянная подложка
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(10, 16, 28, 240))
-        painter.drawRoundedRect(rect, 22.0, 22.0)
-
-        # Мягкий золотистый ободок
-        painter.setPen(QPen(QColor(254, 240, 138, 85), 1.4))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(rect, 22.0, 22.0)
-        painter.end()
-
-    def load_flow(self, flow_id: str) -> None:
-        """Загрузка и отображение потока квеста."""
-        flow = self.node.dag_store.get_quest_flow(flow_id)
-        if not flow:
-            return
-        self.current_flow = flow
-
-        self.lbl_title.setText(flow.title)
-        kind_name = flow.kind.value if hasattr(flow.kind, "value") else str(flow.kind)
-        parts_count = len(flow.participants)
-        self.lbl_subtitle.setText(f"{kind_name} • Участников: {parts_count}")
-
-        # Очистка предыдущих капель
-        while self.drops_layout.count() > 1:
-            item = self.drops_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-
-        # Загрузка доступных капель потока
-        drops = self.node.get_accessible_drops(flow.id)
-        my_pk = self.node.identity.pubkey
-
-        for drop in drops:
-            is_mine = (drop.author_pubkey == my_pk)
-            avatar_pix = self._get_player_avatar(drop.author_pubkey, drop.author_name)
-            drop_item = EtherealDropItem(drop, is_mine=is_mine, avatar_pixmap=avatar_pix, is_night=True)
-            self.drops_layout.insertWidget(self.drops_layout.count() - 1, drop_item)
-
-        # Прокрутка вниз
-        QTimer.singleShot(60, self._scroll_to_bottom)
-
-    def _scroll_to_bottom(self) -> None:
-        vsb = self.scroll_area.verticalScrollBar()
-        if vsb:
-            vsb.setValue(vsb.maximum())
-
-    def _get_player_avatar(self, pubkey: str, username: str) -> QPixmap:
-        if pubkey in self._avatar_cache:
-            return self._avatar_cache[pubkey]
-
-        raw_bytes = self.node.get_player_avatar_bytes(pubkey)
-        if raw_bytes:
-            pix = make_circular_pixmap(raw_bytes, 64)
+    def _tick_pending_drop_anim(self) -> None:
+        """Обновление живой анимации точек у капли ожидания ИИ."""
+        if self._pending_flow_drop is not None:
+            self._pending_dot_phase = (self._pending_dot_phase + 1) % 4
+            self.update()
         else:
-            png = generate_default_avatar_png(username, size=64)
-            pix = make_circular_pixmap(png, 64)
+            self._pending_anim_timer.stop()
 
-        self._avatar_cache[pubkey] = pix
-        return pix
-
-    def _clear_pending_item(self) -> None:
-        if self._pending_item is not None:
-            self._pending_item.stop_animation()
-            self.drops_layout.removeWidget(self._pending_item)
-            self._pending_item.deleteLater()
-            self._pending_item = None
-
-    def _on_drop_submitted(self, content: str) -> None:
-        """Добавление капли сока в активный поток с неблокирующим откликом ИИ."""
-        if not self.current_flow:
+    def _load_active_flow_drops(self) -> None:
+        """Загрузка капель открытого потока."""
+        if not self._active_flow_id:
+            self._active_flow_drops = []
             return
-        if self._active_worker is not None and self._active_worker.isRunning():
-            return
+        try:
+            self._active_flow_drops = self.node.get_accessible_drops(self._active_flow_id)
+        except Exception:
+            self._active_flow_drops = []
 
-        qid = self.current_flow.quest_id or "quest-volya-root"
-        fid = self.current_flow.id
+        # Синхронизация эмоционального отклика Эйры с последней каплей
+        if hasattr(self, "eira_spirit") and self.eira_spirit and self._active_flow_drops:
+            latest = self._active_flow_drops[-1]
+            eira_pk = getattr(getattr(self.node, "triad", None), "eira_pk", None)
+            if (latest.author_name == "Эйра" or (eira_pk and latest.author_pubkey == eira_pk)) and latest.id != getattr(self, "_eira_last_known_drop_id", None):
+                self._eira_last_known_drop_id = latest.id
+                emo = latest.details.get("emotion") if latest.details else None
+                if not emo:
+                    emo = self._detect_eira_emotion(latest.content)
+                self.eira_spirit.trigger_speech(emotion=emo, intensity=1.4)
 
-        user_drop = self.node.triad.create_user_drop(
-            quest_id=qid,
-            flow_id=fid,
-            content=content,
-            kind=DropKind.TEXT,
+    def _toggle_flow_input(self) -> None:
+        """Включение/выключение поля ввода новой капли у кнопки-капли."""
+        self._flow_input_active = not self._flow_input_active
+        if self._flow_input_active:
+            self._position_flow_input()
+            self.flow_drop_input.setVisible(True)
+            self.flow_drop_input.setFocus()
+        else:
+            self.flow_drop_input.setVisible(False)
+        self.update()
+
+    def _position_flow_input(self) -> None:
+        """Позиционирование поля ввода капли справа от кнопки-капли (внутрь потока на всю ширину)."""
+        c_btn = self._get_flow_drop_btn_center()
+        pt_right = self._flow_right_trunk_point(c_btn.y())
+        input_w = max(240, int(pt_right.x() - 12.0 - 26.0 - (c_btn.x() + 24.0)))
+        self.flow_drop_input.setFixedWidth(input_w)
+        self.flow_drop_input.setGeometry(int(c_btn.x() + 24.0), int(c_btn.y() - 14.0), input_w, 28)
+        self.flow_drop_submit_btn.move(
+            input_w - 24, (self.flow_drop_input.height() - 20) // 2
         )
 
-        user_pix = self._get_player_avatar(user_drop.author_pubkey, user_drop.author_name)
-        user_item = EtherealDropItem(user_drop, is_mine=True, avatar_pixmap=user_pix, is_night=True)
-        self.drops_layout.insertWidget(self.drops_layout.count() - 1, user_item)
-        QTimer.singleShot(30, self._scroll_to_bottom)
+    def _calculate_drop_bubble_height(self, content: str, bubble_width: float = 524.0) -> float:
+        """Точный расчет высоты капли мысли на базе QFontMetrics с переносом строк без обрезания."""
+        font = QFont("Georgia", 11)
+        fm = QFontMetrics(font)
+        text_w = max(60, int(bubble_width - 24.0))
+        rect = fm.boundingRect(0, 0, text_w, 100000, Qt.TextFlag.TextWordWrap, content)
+        return max(44.0, float(rect.height() + 32.0))
 
-        target = self.node.triad.resolve_target(fid, content)
+    def _submit_new_flow_drop(self) -> None:
+        """Отправка новой капли мысли в поток с неблокирующим откликом и живым статусом ИИ."""
+        text = self.flow_drop_input.text().strip()
+        if not text or not self._active_flow_id:
+            return
+        if self._flow_worker is not None and self._flow_worker.isRunning():
+            return
+
+        quest_id = self.active_quest_id
+        flow_id = self._active_flow_id
+
+        try:
+            user_drop = self.node.triad.create_user_drop(
+                quest_id=quest_id,
+                flow_id=flow_id,
+                content=text,
+            )
+        except Exception as e:
+            print(f"Error creating flow drop: {e}")
+            return
+
+        self.flow_drop_input.clear()
+        self._flow_input_active = False
+        self.flow_drop_input.setVisible(False)
+        self._load_active_flow_drops()
+        self._scroll_to_flow_bottom()
+        self.update()
+
+        target = self.node.triad.resolve_target(flow_id, text)
         if target == AddressingKind.NONE:
             return
 
@@ -584,11 +202,13 @@ class QuestFlowStreamView(QFrame):
             author_pk = self.node.triad.eira_pk
             init_status = "Эйра: настраиваюсь на поток"
 
-        pending_drop = FlowDrop(
+        flow_kind = self._active_flow.kind if self._active_flow else FlowKind.CONVERSATION
+        self._pending_dot_phase = 0
+        self._pending_flow_drop = FlowDrop(
             id="pending-ai-status",
-            quest_id=qid,
-            flow_id=fid,
-            flow_kind=self.current_flow.kind,
+            quest_id=quest_id,
+            flow_id=flow_id,
+            flow_kind=flow_kind,
             kind=DropKind.TEXT,
             author_pubkey=author_pk,
             author_name=author_name,
@@ -596,41 +216,717 @@ class QuestFlowStreamView(QFrame):
             created_at="",
             signature="",
         )
-        pending_pix = self._get_player_avatar(author_pk, author_name)
-        self._clear_pending_item()
-        self._pending_item = EtherealDropItem(
-            pending_drop,
-            is_mine=False,
-            avatar_pixmap=pending_pix,
-            is_night=True,
-            pending=True,
-            status_text=init_status,
-        )
-        self.drops_layout.insertWidget(self.drops_layout.count() - 1, self._pending_item)
-        QTimer.singleShot(40, self._scroll_to_bottom)
+        self._active_flow_drops.append(self._pending_flow_drop)
+        self._pending_anim_timer.start(420)
+        self._scroll_to_flow_bottom()
+        self.update()
 
-        worker = FlowDropWorker(self.node, qid, fid, user_drop, target, parent=self)
-        self._active_worker = worker
-        worker.status_changed.connect(self._on_worker_status)
-        worker.replies_ready.connect(self._on_worker_replies)
-        worker.failed.connect(self._on_worker_failed)
+        worker = FlowDropWorker(self.node, quest_id, flow_id, user_drop, target, parent=self)
+        self._flow_worker = worker
+        worker.status_changed.connect(self._on_hud_worker_status)
+        worker.replies_ready.connect(self._on_hud_worker_replies)
+        worker.failed.connect(self._on_hud_worker_failed)
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
-    def _on_worker_status(self, status_text: str) -> None:
-        if self._pending_item is not None:
-            self._pending_item.set_status(status_text)
+    def _on_hud_worker_status(self, status_text: str) -> None:
+        if self._pending_flow_drop is None:
+            return
+        clean_status = status_text.rstrip(".")
+        author_name = self._pending_flow_drop.author_name
+        author_pk = self._pending_flow_drop.author_pubkey
+        if clean_status.startswith("Ладомир:"):
+            author_name = "Ладомир"
+            author_pk = self.node.triad.ladomir_pk
+        elif clean_status.startswith("Эйра:"):
+            author_name = "Эйра"
+            author_pk = self.node.triad.eira_pk
 
-    def _on_worker_replies(self, all_replies: list) -> None:
-        self._clear_pending_item()
-        self._active_worker = None
-        for reply_drop in all_replies:
-            if reply_drop:
-                pix = self._get_player_avatar(reply_drop.author_pubkey, reply_drop.author_name)
-                ai_item = EtherealDropItem(reply_drop, is_mine=False, avatar_pixmap=pix, is_night=True)
-                self.drops_layout.insertWidget(self.drops_layout.count() - 1, ai_item)
-        QTimer.singleShot(50, self._scroll_to_bottom)
+        self._pending_flow_drop = self._pending_flow_drop.model_copy(
+            update={
+                "author_name": author_name,
+                "author_pubkey": author_pk,
+                "content": clean_status,
+            }
+        )
+        self._active_flow_drops = [d for d in self._active_flow_drops if d.id != "pending-ai-status"]
+        self._active_flow_drops.append(self._pending_flow_drop)
+        self._scroll_to_flow_bottom()
+        self.update()
 
-    def _on_worker_failed(self, err: str) -> None:
-        self._clear_pending_item()
-        self._active_worker = None
+    def _on_hud_worker_replies(self, replies: list) -> None:
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
+        self._flow_worker = None
+        self._load_active_flow_drops()
+        self._scroll_to_flow_bottom()
+        self.update()
+
+    def _on_hud_worker_failed(self, err: str) -> None:
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
+        self._flow_worker = None
+        self._load_active_flow_drops()
+        self.update()
+
+    def _clear_copied_drop_badge(self) -> None:
+        """Сброс индикатора скопированной мысли."""
+        self._copied_drop_id = None
+        self.update()
+
+    def _copy_flow_drop_text(self, drop: FlowDrop) -> None:
+        """Копирование чистого текста капли в системный буфер обмена."""
+        text = drop.content or ""
+        clipboard = QApplication.clipboard()
+        if clipboard:
+            clipboard.setText(text)
+        self._copied_drop_id = drop.id
+        self._copied_drop_badge_timer.start(1800)
+        self.update()
+
+    def _is_near_flow_spiral(self, pt: QPointF) -> bool:
+        """Проверка наведения на двойную спираль активного потока."""
+        if not self._active_flow_id:
+            return False
+        return math.hypot(pt.x() - self._flow_spiral_center.x(), pt.y() - self._flow_spiral_center.y()) <= 24.0
+
+    def _is_near_flow_drop_btn(self, pt: QPointF) -> bool:
+        """Проверка наведения на круглую кнопку-каплю на левой ветви."""
+        if not self._active_flow_id:
+            return False
+        c_btn = self._get_flow_drop_btn_center()
+        return math.hypot(pt.x() - c_btn.x(), pt.y() - c_btn.y()) <= 18.0
+
+    def _flow_left_trunk_point(self, y: float) -> QPointF:
+        """Плавная органическая форма левой ветви потока (без прямых линий и без изломов)."""
+        c_spiral = self._flow_spiral_center
+        p_fork = QPointF(c_spiral.x(), 102.0)
+        x_base = 240.0
+        y_trans = 240.0
+
+        if y <= 102.0:
+            return p_fork
+        elif y < y_trans:
+            t = (y - 102.0) / (y_trans - 102.0)
+            for _ in range(5):
+                u = 1.0 - t
+                yt = u**3 * 102.0 + 3.0*u**2*t * 147.0 + 3.0*u*t**2 * 175.0 + t**3 * 240.0
+                dy = 135.0*u**2 + 168.0*u*t + 195.0*t**2
+                if abs(dy) < 1e-6:
+                    break
+                t = max(0.0, min(1.0, t - (yt - y) / dy))
+            u = 1.0 - t
+            x = u**3 * c_spiral.x() + 3.0*u**2*t * (c_spiral.x() - 140.0) + 3.0*u*t**2 * x_base + t**3 * x_base
+            return QPointF(x, y)
+        else:
+            dy = y - y_trans
+            offset_x = 5.0 * (1.0 - math.cos(dy * 0.035)) * math.sin(dy * 0.018)
+            return QPointF(x_base + offset_x, y)
+
+    def _flow_right_trunk_point(self, y: float) -> QPointF:
+        """Плавная органическая форма правой ветви потока (без прямых линий и без изломов)."""
+        c_spiral = self._flow_spiral_center
+        p_fork = QPointF(c_spiral.x(), 102.0)
+        x_base = 840.0
+        y_trans = 240.0
+
+        if y <= 102.0:
+            return p_fork
+        elif y < y_trans:
+            t = (y - 102.0) / (y_trans - 102.0)
+            for _ in range(5):
+                u = 1.0 - t
+                yt = u**3 * 102.0 + 3.0*u**2*t * 147.0 + 3.0*u*t**2 * 175.0 + t**3 * 240.0
+                dy = 135.0*u**2 + 168.0*u*t + 195.0*t**2
+                if abs(dy) < 1e-6:
+                    break
+                t = max(0.0, min(1.0, t - (yt - y) / dy))
+            u = 1.0 - t
+            x = u**3 * c_spiral.x() + 3.0*u**2*t * (c_spiral.x() + 140.0) + 3.0*u*t**2 * x_base + t**3 * x_base
+            return QPointF(x, y)
+        else:
+            dy = y - y_trans
+            offset_x = -5.0 * (1.0 - math.cos(dy * 0.035)) * math.sin(dy * 0.018)
+            return QPointF(x_base + offset_x, y)
+
+    def _get_flow_max_bottom_y(self) -> float:
+        """Максимальная Y-координата для ветвей потока."""
+        h_screen = float(self.height())
+        return max(340.0, h_screen - 38.0)
+
+    def _get_flow_btn_max_y(self) -> float:
+        """Максимальная Y-координата кнопки-капли 💧 на левой ветви."""
+        return self._get_flow_max_bottom_y() - 30.0
+
+    def _is_drop_mine(self, drop: FlowDrop) -> bool:
+        my_pk = self.node.identity.pubkey if hasattr(self.node, "identity") and self.node.identity else ""
+        if my_pk and drop.author_pubkey:
+            return drop.author_pubkey == my_pk
+        if drop.author_name:
+            return drop.author_name == self.node.username
+        return True
+
+    def _compute_unshifted_drops_bottom(self) -> float:
+        """Вычисление нижней границы содержимого капель без учёта скролла."""
+        y_cursor = 260.0
+        y_left_last = 250.0
+        y_right_last = 250.0
+
+        for drop in self._active_flow_drops:
+            is_mine = self._is_drop_mine(drop)
+            h_drop = self._calculate_drop_bubble_height(drop.content, self._flow_drop_width)
+            if is_mine:
+                y_pos = max(y_cursor, y_left_last + 26.0)
+                y_left_last = y_pos + h_drop
+            else:
+                y_pos = max(y_cursor, y_right_last + 26.0)
+                y_right_last = y_pos + h_drop
+            y_cursor = max(y_cursor, y_pos) + h_drop + 14.0
+
+        return y_cursor
+
+    def _get_flow_scroll_bounds(self) -> tuple[float, float]:
+        """Диапазон допустимого скролла (min_scroll, max_scroll)."""
+        unshifted_bottom = self._compute_unshifted_drops_bottom()
+        btn_max_y = self._get_flow_btn_max_y()
+        target_content_bottom = btn_max_y - 24.0
+
+        if unshifted_bottom > target_content_bottom:
+            min_scroll = target_content_bottom - unshifted_bottom
+        else:
+            min_scroll = 0.0
+        return min_scroll, 0.0
+
+    def _scroll_to_flow_bottom(self) -> None:
+        """Скролл живого потока к последним каплям мысли."""
+        min_scroll, _ = self._get_flow_scroll_bounds()
+        self._flow_scroll_y = min_scroll
+
+    def _get_flow_drop_btn_center(self) -> QPointF:
+        """Расчет позиции кнопки-капли на конце левой ветви."""
+        btn_max_y = self._get_flow_btn_max_y()
+        unshifted_bottom = self._compute_unshifted_drops_bottom()
+        target_content_bottom = btn_max_y - 24.0
+
+        if unshifted_bottom > target_content_bottom:
+            y_btn = btn_max_y
+        else:
+            y_btn = max(275.0, unshifted_bottom + 24.0)
+
+        return self._flow_left_trunk_point(y_btn)
+
+    def _draw_living_flow_stream(
+        self,
+        painter: QPainter,
+        glow_color: QColor,
+        core_color: QColor,
+        night: bool,
+    ) -> None:
+        """Отрисовка живого потока капель прямо на полотне мира."""
+        c_quest = self.spiral_center
+        c_spiral = self._flow_spiral_center
+        r_spiral = self._flow_spiral_radius
+
+        # 1. Органическая ветвь вправо от выбранного квеста до двойной спирали
+        p_q_right = QPointF(c_quest.x() + self.spiral_radius, c_quest.y())
+        p_sp_left = QPointF(c_spiral.x() - r_spiral, c_spiral.y())
+        dx = p_sp_left.x() - p_q_right.x()
+        pts_bridge = self._sample_cubic_bezier(
+            p_q_right,
+            QPointF(p_q_right.x() + dx * 0.35, p_q_right.y() + 9.0),
+            QPointF(p_q_right.x() + dx * 0.70, p_q_right.y() - 7.0),
+            p_sp_left,
+            steps=35,
+        )
+        self._draw_volumetric_branch(painter, pts_bridge, 3.6, 2.4, night)
+
+        # 2. Сакральная двойная спираль потока
+        self._draw_flow_double_spiral(
+            painter, c_spiral, r_spiral, glow_color, core_color, self._flow_spiral_hovered
+        )
+
+        if self._flow_spiral_hovered and self._active_flow:
+            self._draw_flow_spiral_tooltip(painter, c_spiral)
+
+        # 3. Стебель от нижнего полюса спирали вниз к развилке
+        p_sp_bottom = QPointF(c_spiral.x(), c_spiral.y() + r_spiral)
+        p_fork = QPointF(c_spiral.x(), 102.0)
+        stem_pts = [
+            p_sp_bottom,
+            QPointF(c_spiral.x(), 97.0),
+            p_fork,
+        ]
+        self._draw_volumetric_branch(painter, stem_pts, 3.4, 3.2, night)
+
+        # 4. Левая и правая живые ветви
+        c_btn = self._get_flow_drop_btn_center()
+        y_btn = c_btn.y()
+        y_max_bot = self._get_flow_max_bottom_y()
+
+        y_left_tail = min(y_max_bot, y_btn + 28.0)
+        n_left = max(32, int((y_left_tail - 102.0) / 5.0))
+        left_pts = [
+            self._flow_left_trunk_point(102.0 + (y_left_tail - 102.0) * (i / n_left))
+            for i in range(n_left + 1)
+        ]
+        self._draw_volumetric_branch(painter, left_pts, 3.2, 0.7, night)
+        self._draw_flow_drop_button(painter, c_btn, glow_color, core_color, night)
+
+        y_right_tail = min(y_max_bot, y_btn + 28.0)
+        n_right = max(32, int((y_right_tail - 102.0) / 5.0))
+        right_pts = [
+            self._flow_right_trunk_point(102.0 + (y_right_tail - 102.0) * (i / n_right))
+            for i in range(n_right + 1)
+        ]
+        self._draw_volumetric_branch(painter, right_pts, 3.2, 0.5, night)
+
+        # 5. Отрисовка нанизанных капель ВНУТРЬ потока
+        self._flow_drop_hitboxes.clear()
+        y_turn = 240.0
+        y_clip_bottom = y_btn - 28.0
+        clip_rect = QRectF(0.0, y_turn, float(self.width()), max(10.0, y_clip_bottom - y_turn))
+
+        y_c = 260.0 + self._flow_scroll_y
+        y_l_acc = 250.0 + self._flow_scroll_y
+        y_r_acc = 250.0 + self._flow_scroll_y
+
+        for drop in self._active_flow_drops:
+            is_mine = self._is_drop_mine(drop)
+            h_drop = self._calculate_drop_bubble_height(drop.content, self._flow_drop_width)
+
+            if is_mine:
+                y_pos = max(y_c, y_l_acc + 26.0)
+                y_l_acc = y_pos + h_drop
+            else:
+                y_pos = max(y_c, y_r_acc + 26.0)
+                y_r_acc = y_pos + h_drop
+
+            y_node = y_pos + 12.0
+            y_c = max(y_c, y_pos) + h_drop + 14.0
+            y_bottom = y_pos + h_drop
+
+            # Отсекаем только когда ВСЯ капля вышла за границы видимого русла
+            if y_bottom < y_turn or y_pos > y_clip_bottom:
+                continue
+
+            r_av = 12.0
+            y_sample = max(y_node, y_turn)
+            if is_mine:
+                pt_node_w = self._flow_left_trunk_point(y_sample)
+                pt_other_w = self._flow_right_trunk_point(y_sample)
+                pt_node = QPointF(pt_node_w.x(), y_node)
+                b_x = pt_node_w.x() + r_av + 22.0 + 4.0
+                b_w = max(240.0, pt_other_w.x() - r_av - 22.0 - 4.0 - b_x)
+            else:
+                pt_node_w = self._flow_right_trunk_point(y_sample)
+                pt_other_w = self._flow_left_trunk_point(y_sample)
+                pt_node = QPointF(pt_node_w.x(), y_node)
+                b_x = pt_other_w.x() + r_av + 22.0 + 4.0
+                b_w = max(240.0, pt_node_w.x() - r_av - 22.0 - 4.0 - b_x)
+
+            bubble_rect = QRectF(b_x, y_pos + 2.0, b_w, h_drop)
+            vis_rect = bubble_rect.intersected(clip_rect)
+            if not vis_rect.isEmpty():
+                self._flow_drop_hitboxes.append((vis_rect, drop))
+
+            # Плавное растворение только когда последний край капли уходит за границу
+            fade_top = min(1.0, max(0.0, (y_bottom - y_turn) / 32.0))
+            fade_bot = min(1.0, max(0.0, (y_clip_bottom - y_pos) / 28.0))
+            fade = min(fade_top, fade_bot)
+
+            painter.save()
+            painter.setClipRect(clip_rect)
+            painter.setOpacity(fade)
+            if is_mine:
+                self._draw_strung_user_drop(
+                    painter, pt_node, drop, h_drop, glow_color, core_color, bubble_width=b_w
+                )
+            else:
+                self._draw_strung_partner_drop(
+                    painter, pt_node, drop, h_drop, glow_color, core_color, bubble_width=b_w
+                )
+            painter.restore()
+
+    def _draw_flow_double_spiral(
+        self,
+        painter: QPainter,
+        center: QPointF,
+        radius: float,
+        glow_color: QColor,
+        core_color: QColor,
+        hovered: bool,
+    ) -> None:
+        """Отрисовка сакральной двойной спирали потока."""
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        glow_spread = 10.0 if hovered else 6.5
+        r_outer = radius + glow_spread
+        grad = QRadialGradient(center, r_outer)
+        peak_alpha = 210 if hovered else 130
+        grad.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), peak_alpha))
+        grad.setColorAt(0.65, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), int(peak_alpha * 0.45)))
+        grad.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(center, r_outer, r_outer)
+
+        painter.setBrush(QColor(14, 20, 36, 235))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(center, radius, radius)
+
+        pix = self.get_double_spiral_pixmap(size=int(radius * 2.0))
+        if pix and not pix.isNull():
+            target_rect = QRectF(center.x() - radius + 1.0, center.y() - radius + 1.0, (radius - 1.0) * 2.0, (radius - 1.0) * 2.0)
+            painter.drawPixmap(target_rect.toRect(), pix)
+
+        rim_pen = QPen(
+            QColor(core_color.red(), core_color.green(), core_color.blue(), 230 if hovered else 170),
+            1.4 if hovered else 1.1,
+        )
+        painter.setPen(rim_pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
+    def _draw_flow_spiral_tooltip(self, painter: QPainter, center: QPointF) -> None:
+        """Отрисовка всплывающей подсказки с заглавием потока над двойной спиралью."""
+        if not self._active_flow:
+            return
+        painter.save()
+        font = QFont("Georgia", 11)
+        font.setBold(True)
+        painter.setFont(font)
+        fm = QFontMetrics(font)
+
+        title = self._active_flow.title
+        text_w = fm.horizontalAdvance(title)
+        pill_w = max(110.0, text_w + 24.0)
+        pill_rect = QRectF(center.x() - pill_w * 0.5, center.y() - 38.0, pill_w, 24.0)
+
+        painter.setPen(QPen(QColor(254, 240, 138, 200), 1.2))
+        painter.setBrush(QColor(14, 20, 36, 235))
+        painter.drawRoundedRect(pill_rect, 12.0, 12.0)
+
+        painter.setPen(QColor(254, 240, 138, 255))
+        painter.drawText(pill_rect, Qt.AlignCenter, title)
+        painter.restore()
+
+    def _draw_flow_drop_button(
+        self,
+        painter: QPainter,
+        center: QPointF,
+        glow_color: QColor,
+        core_color: QColor,
+        night: bool,
+    ) -> None:
+        """Отрисовка круглой кнопки с символом капли 💧 на конце левой ветви."""
+        painter.save()
+        radius = 13.5
+        hovered = self._flow_drop_btn_hovered
+
+        if hovered or self._flow_input_active:
+            grad = QRadialGradient(center, radius + 8.0)
+            grad.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 200))
+            grad.setColorAt(0.7, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 60))
+            grad.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(grad))
+            painter.drawEllipse(center, radius + 8.0, radius + 8.0)
+
+        bg_grad = QLinearGradient(center.x() - radius, center.y() - radius, center.x() + radius, center.y() + radius)
+        if hovered or self._flow_input_active:
+            bg_grad.setColorAt(0.0, QColor(48, 64, 98, 255))
+            bg_grad.setColorAt(1.0, QColor(16, 24, 42, 255))
+            border_pen = QPen(QColor(254, 240, 138, 245), 1.4)
+        else:
+            bg_grad.setColorAt(0.0, QColor(32, 42, 68, 240))
+            bg_grad.setColorAt(1.0, QColor(14, 20, 36, 240))
+            border_pen = QPen(QColor(254, 240, 138, 160), 1.1)
+
+        painter.setBrush(QBrush(bg_grad))
+        painter.setPen(border_pen)
+        painter.drawEllipse(center, radius, radius)
+
+        drop_path = QPainterPath()
+        p_top = QPointF(center.x(), center.y() - 6.5)
+        p_bot = QPointF(center.x(), center.y() + 6.0)
+        drop_path.moveTo(p_top)
+        drop_path.cubicTo(
+            center.x() + 6.0, center.y() - 1.0,
+            center.x() + 5.5, p_bot.y(),
+            p_bot.x(), p_bot.y(),
+        )
+        drop_path.cubicTo(
+            center.x() - 5.5, p_bot.y(),
+            center.x() - 6.0, center.y() - 1.0,
+            p_top.x(), p_top.y(),
+        )
+
+        drop_grad = QLinearGradient(p_top.x(), p_top.y(), p_bot.x(), p_bot.y())
+        drop_grad.setColorAt(0.0, QColor(56, 189, 248, 255))
+        drop_grad.setColorAt(1.0, QColor(254, 240, 138, 255))
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(drop_grad))
+        painter.drawPath(drop_path)
+        painter.restore()
+
+    def _draw_drop_bubble_content(
+        self,
+        painter: QPainter,
+        bubble_rect: QRectF,
+        drop: FlowDrop,
+        text_color: QColor,
+        time_color: QColor,
+        night: bool,
+    ) -> None:
+        """Общая отрисовка карточки мысли (фон, подсветка, бейдж копирования, текст и время)."""
+        painter.setPen(Qt.NoPen)
+        bg_grad = QLinearGradient(bubble_rect.left(), bubble_rect.top(), bubble_rect.right(), bubble_rect.bottom())
+        if not night:
+            bg_grad.setColorAt(0.0, QColor(20, 28, 48, 185))
+            bg_grad.setColorAt(1.0, QColor(12, 18, 32, 205))
+        else:
+            bg_grad.setColorAt(0.0, QColor(14, 20, 36, 185))
+            bg_grad.setColorAt(1.0, QColor(8, 12, 22, 205))
+        painter.setBrush(QBrush(bg_grad))
+        painter.drawRoundedRect(bubble_rect, 10.0, 10.0)
+
+        if self._hovered_flow_drop_id == drop.id:
+            hover_pen = QPen(QColor(254, 240, 138, 115) if not night else QColor(226, 232, 240, 110), 1.0)
+            painter.setPen(hover_pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(bubble_rect, 10.0, 10.0)
+
+        is_pending = (drop.id == "pending-ai-status")
+        if not is_pending:
+            if self._copied_drop_id == drop.id:
+                font_badge = QFont("Georgia", 8, QFont.Bold)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(34, 197, 94, 245) if night else QColor(254, 240, 138, 255))
+                badge_rect = QRectF(bubble_rect.right() - 95.0, bubble_rect.top() + 4.0, 88.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, "✔ Скопировано")
+            elif self._hovered_flow_drop_id == drop.id:
+                font_badge = QFont("Georgia", 9)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(254, 240, 138, 160) if not night else QColor(226, 232, 240, 160))
+                badge_rect = QRectF(bubble_rect.right() - 22.0, bubble_rect.top() + 4.0, 16.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignCenter, "⧉")
+
+        if is_pending:
+            font = QFont("Georgia", 11, QFont.Normal, True)
+            painter.setFont(font)
+            painter.setPen(QColor(254, 240, 138, 215))
+            dots = "." * self._pending_dot_phase
+            display_text = f"⏳ {drop.content.rstrip('.')}{dots}"
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 16.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, display_text)
+        else:
+            font = QFont("Georgia", 11)
+            painter.setFont(font)
+            painter.setPen(text_color)
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+
+            time_str = ""
+            try:
+                time_str = datetime.fromisoformat(drop.created_at).strftime("%H:%M")
+            except Exception:
+                pass
+            if time_str:
+                font_time = QFont("sans-serif", 9)
+                painter.setFont(font_time)
+                painter.setPen(time_color)
+                time_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.bottom() - 18.0, bubble_rect.width() - 24.0, 14.0)
+                painter.drawText(time_rect, Qt.AlignRight | Qt.AlignVCenter, time_str)
+
+    def _draw_strung_user_drop(
+        self,
+        painter: QPainter,
+        node_pt: QPointF,
+        drop: FlowDrop,
+        h_drop: float,
+        glow_color: QColor,
+        core_color: QColor,
+        bubble_width: float = 524.0,
+    ) -> None:
+        """Отрисовка капли игрока, нанизанной на левую ветвь."""
+        painter.save()
+        night = self.is_night()
+        r_av = 12.0
+        c_av = node_pt
+
+        text_color = QColor(254, 240, 138, 245) if not night else QColor(241, 245, 249, 240)
+        time_color = QColor(212, 165, 36, 200) if not night else QColor(148, 163, 184, 180)
+        bud_color = QColor(254, 240, 138, 230) if not night else QColor(226, 232, 240, 220)
+        rim_color = QColor(254, 240, 138, 220) if not night else QColor(226, 232, 240, 210)
+
+        p_start = QPointF(c_av.x() + 4.0, c_av.y())
+        p_end = QPointF(c_av.x() + r_av + 22.0, c_av.y() + 2.0)
+        twig_pts = self._sample_cubic_bezier(
+            p_start,
+            QPointF(p_start.x() + 10.0, p_start.y() + 5.0),
+            QPointF(p_start.x() + 18.0, p_start.y() - 3.0),
+            p_end,
+            steps=18,
+        )
+        self._draw_volumetric_branch(painter, twig_pts, 2.2, 0.8, night)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(bud_color)
+        painter.drawEllipse(p_end, 2.2, 2.2)
+
+        grad = QRadialGradient(c_av, r_av + 6.0)
+        if not night:
+            grad.setColorAt(0.0, QColor(254, 240, 138, 220))
+            grad.setColorAt(0.65, QColor(234, 179, 8, 80))
+            grad.setColorAt(1.0, QColor(234, 179, 8, 0))
+        else:
+            grad.setColorAt(0.0, QColor(226, 232, 240, 200))
+            grad.setColorAt(0.65, QColor(148, 163, 184, 70))
+            grad.setColorAt(1.0, QColor(148, 163, 184, 0))
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(c_av, r_av + 6.0, r_av + 6.0)
+
+        painter.setBrush(QColor(18, 24, 40, 245))
+        painter.setPen(QPen(rim_color, 1.3))
+        painter.drawEllipse(c_av, r_av, r_av)
+
+        author_pk = drop.author_pubkey or (self.node.identity.pubkey if hasattr(self.node, "identity") and self.node.identity else "")
+        author_name = drop.author_name or self.node.username or "Сиг"
+        pix = None
+        if author_pk and author_pk in self._player_avatar_cache:
+            pix = self._player_avatar_cache[author_pk]
+        elif author_pk:
+            raw_bytes = self.node.get_player_avatar_bytes(author_pk)
+            if raw_bytes:
+                pix = make_circular_pixmap(raw_bytes, 48)
+            else:
+                png = generate_default_avatar_png(author_name, size=48)
+                pix = make_circular_pixmap(png, 48)
+            self._player_avatar_cache[author_pk] = pix
+        else:
+            png = generate_default_avatar_png(author_name, size=48)
+            pix = make_circular_pixmap(png, 48)
+
+        if pix and not pix.isNull():
+            clip_path = QPainterPath()
+            clip_path.addEllipse(c_av, r_av, r_av)
+            painter.save()
+            painter.setClipPath(clip_path, Qt.IntersectClip)
+            target_rect = QRectF(c_av.x() - r_av, c_av.y() - r_av, 2.0 * r_av, 2.0 * r_av)
+            painter.drawPixmap(target_rect.toRect(), pix)
+            painter.restore()
+        else:
+            font_initial = QFont("Georgia", 9, QFont.Bold)
+            painter.setFont(font_initial)
+            painter.setPen(rim_color)
+            name_char = (author_name or "С")[0].upper()
+            painter.drawText(QRectF(c_av.x() - r_av, c_av.y() - r_av, 2 * r_av, 2 * r_av), Qt.AlignCenter, name_char)
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(rim_color, 1.2))
+        painter.drawEllipse(c_av, r_av, r_av)
+
+        bubble_rect = QRectF(p_end.x() + 4.0, node_pt.y() - 10.0, bubble_width, h_drop)
+        self._draw_drop_bubble_content(painter, bubble_rect, drop, text_color, time_color, night)
+        painter.restore()
+
+    def _draw_strung_partner_drop(
+        self,
+        painter: QPainter,
+        node_pt: QPointF,
+        drop: FlowDrop,
+        h_drop: float,
+        glow_color: QColor,
+        core_color: QColor,
+        bubble_width: float = 524.0,
+    ) -> None:
+        """Отрисовка капли собеседника/ИИ, нанизанной на правую ветвь."""
+        painter.save()
+        night = self.is_night()
+        r_av = 12.0
+        c_av = node_pt
+
+        text_color = QColor(254, 240, 138, 245) if not night else QColor(241, 245, 249, 240)
+        time_color = QColor(212, 165, 36, 200) if not night else QColor(148, 163, 184, 180)
+        bud_color = QColor(254, 240, 138, 230) if not night else QColor(226, 232, 240, 220)
+        rim_color = QColor(254, 240, 138, 220) if not night else QColor(226, 232, 240, 210)
+
+        p_start = QPointF(c_av.x() - 4.0, c_av.y())
+        p_end = QPointF(c_av.x() - r_av - 22.0, c_av.y() + 2.0)
+        twig_pts = self._sample_cubic_bezier(
+            p_start,
+            QPointF(p_start.x() - 10.0, p_start.y() + 5.0),
+            QPointF(p_start.x() - 18.0, p_start.y() - 3.0),
+            p_end,
+            steps=18,
+        )
+        self._draw_volumetric_branch(painter, twig_pts, 2.2, 0.8, night)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(bud_color)
+        painter.drawEllipse(p_end, 2.2, 2.2)
+
+        grad = QRadialGradient(c_av, r_av + 6.0)
+        if not night:
+            grad.setColorAt(0.0, QColor(254, 240, 138, 220))
+            grad.setColorAt(0.65, QColor(234, 179, 8, 80))
+            grad.setColorAt(1.0, QColor(234, 179, 8, 0))
+        else:
+            grad.setColorAt(0.0, QColor(226, 232, 240, 200))
+            grad.setColorAt(0.65, QColor(148, 163, 184, 70))
+            grad.setColorAt(1.0, QColor(148, 163, 184, 0))
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(c_av, r_av + 6.0, r_av + 6.0)
+
+        painter.setBrush(QColor(18, 24, 40, 245))
+        painter.setPen(QPen(rim_color, 1.2))
+        painter.drawEllipse(c_av, r_av, r_av)
+
+        author_pk = drop.author_pubkey or ""
+        author_name = drop.author_name or "Эйра"
+        pix = None
+        if author_pk and author_pk in self._player_avatar_cache:
+            pix = self._player_avatar_cache[author_pk]
+        elif author_pk:
+            raw_bytes = self.node.get_player_avatar_bytes(author_pk)
+            if raw_bytes:
+                pix = make_circular_pixmap(raw_bytes, 48)
+            else:
+                png = generate_default_avatar_png(author_name, size=48)
+                pix = make_circular_pixmap(png, 48)
+            self._player_avatar_cache[author_pk] = pix
+        elif author_name != "Эйра":
+            png = generate_default_avatar_png(author_name, size=48)
+            pix = make_circular_pixmap(png, 48)
+
+        if pix and not pix.isNull():
+            clip_path = QPainterPath()
+            clip_path.addEllipse(c_av, r_av, r_av)
+            painter.save()
+            painter.setClipPath(clip_path, Qt.IntersectClip)
+            target_rect = QRectF(c_av.x() - r_av, c_av.y() - r_av, 2.0 * r_av, 2.0 * r_av)
+            painter.drawPixmap(target_rect.toRect(), pix)
+            painter.restore()
+        elif author_name == "Эйра":
+            pen_eira = QPen(rim_color, 1.3, Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(pen_eira)
+            painter.drawArc(QRectF(c_av.x() - 4.5, c_av.y() - 5.5, 6.0, 11.0), int(-70 * 16), int(140 * 16))
+            painter.drawArc(QRectF(c_av.x() - 1.5, c_av.y() - 5.5, 6.0, 11.0), int(110 * 16), int(140 * 16))
+        else:
+            font_initial = QFont("Georgia", 9, QFont.Bold)
+            painter.setFont(font_initial)
+            painter.setPen(rim_color)
+            name_char = (author_name or "И")[0].upper()
+            painter.drawText(QRectF(c_av.x() - r_av, c_av.y() - r_av, 2 * r_av, 2 * r_av), Qt.AlignCenter, name_char)
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(rim_color, 1.2))
+        painter.drawEllipse(c_av, r_av, r_av)
+
+        bubble_rect = QRectF(p_end.x() - bubble_width - 4.0, node_pt.y() - 10.0, bubble_width, h_drop)
+        self._draw_drop_bubble_content(painter, bubble_rect, drop, text_color, time_color, night)
+        painter.restore()

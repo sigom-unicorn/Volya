@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from portal_volya.core.models import FlowKind, QuestFlow
 from portal_volya.node import VolyaNode
-from portal_volya.ui_desktop.flow_stream_view import QuestFlowStreamView
+from portal_volya.ui_desktop.flow_stream_view import LivingFlowStreamMixin
 from portal_volya.ui_desktop.quest_tree import QuestTreeHUD
 
 
@@ -184,38 +184,49 @@ def test_async_flow_drop_with_pending_status(qapp):
         gc.collect()
 
 
-def test_quest_flow_stream_view(qapp):
+def test_tall_drop_remains_visible_when_top_scrolls_above(qapp):
+    """
+    Проверка фикса бага большой капли:
+    Когда текст капли высокий и её верх (y_node) уходит выше y_turn (240px) при прокрутке вниз,
+    нижняя часть капли должна оставаться видимой в русле и попадать в hitboxes.
+    """
+    assert issubclass(QuestTreeHUD, LivingFlowStreamMixin)
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
             kind=FlowKind.CONVERSATION,
-            title="Общая беседа квеста Воля",
+            title="Беседа с длинной каплей",
         )
 
-        # Отправляем каплю
-        user_drop, _ = node.post_flow_drop(
+        # Создаём очень длинную каплю (выше доступной высоты русла при 700px)
+        long_text = "\n".join([f"Строка живой мысли номер {i}: гармония, совесть, лад и сотворчество." for i in range(1, 35)])
+        drop, _ = node.post_flow_drop(
             quest_id="quest-volya-root",
             flow_id=flow.id,
-            content="Первое слово в потоке сотворчества!",
+            content=long_text,
         )
 
-        view = QuestFlowStreamView(node)
-        view.resize(700, 500)
-        view.load_flow(flow.id)
+        hud = QuestTreeHUD(node)
+        hud.resize(1000, 700)
+        hud.open_flow(flow.id)
 
-        assert view.lbl_title.text() == "Общая беседа квеста Воля"
-        assert view.drops_layout.count() >= 2 # капля + spacer
+        # Прокручиваем в самый низ — верх длинной капли уходит выше y_turn (240px)
+        hud._scroll_to_flow_bottom()
+        assert hud._flow_scroll_y < 0.0
 
-        # Отправка капли через орган ввода
-        view.drop_creator.input_text.setText("Вторая капля мысли")
-        view.drop_creator.btn_submit.click()
+        pix = QPixmap(1000, 700)
+        hud.render(pix)
 
-        drops_now = node.get_accessible_drops(flow.id)
-        assert len(drops_now) == 2
-        assert drops_now[1].content == "Вторая капля мысли"
+        # Капля не исчезла целиком, а осталась в видимой области и попала в _flow_drop_hitboxes
+        assert len(hud._flow_drop_hitboxes) == 1
+        vis_rect, rendered_drop = hud._flow_drop_hitboxes[0]
+        assert rendered_drop.id == drop.id
+        assert vis_rect.top() >= 240.0
+        assert vis_rect.height() > 100.0
 
-        view.deleteLater()
+        hud.deleteLater()
         node.close()
         del node
         gc.collect()

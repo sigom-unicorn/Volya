@@ -12,7 +12,6 @@ from PySide6.QtWidgets import QApplication
 
 from portal_volya.core.models import FlowKind
 from portal_volya.node import VolyaNode
-from portal_volya.ui_desktop.flow_stream_view import QuestFlowStreamView
 from portal_volya.ui_desktop.quest_tree import QuestTreeHUD
 
 
