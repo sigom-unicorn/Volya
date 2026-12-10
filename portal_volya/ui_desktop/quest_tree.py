@@ -60,8 +60,10 @@ from portal_volya.core.models import (
     TreeTier,
 )
 from portal_volya.node import VolyaNode
+from portal_volya.triad.engine import AddressingKind
 from portal_volya.ui_desktop.auth_dialogs import make_circular_pixmap
 from portal_volya.ui_desktop.avatar_generator import generate_default_avatar_png
+from portal_volya.ui_desktop.flow_stream_view import FlowDropWorker
 from portal_volya.ui_desktop.crescent import (
     create_hexagram_path,
     draw_volumetric_branch,
@@ -319,6 +321,11 @@ class QuestTreeHUD(QWidget):
         self._flow_scroll_y: float = 0.0
         self._flow_input_active: bool = False
         self._flow_drop_width: float = 524.0
+        self._flow_worker: Optional[FlowDropWorker] = None
+        self._pending_flow_drop: Optional[FlowDrop] = None
+        self._pending_dot_phase: int = 0
+        self._pending_anim_timer = QTimer(self)
+        self._pending_anim_timer.timeout.connect(self._tick_pending_drop_anim)
 
         # Поле ввода новой капли на левой ветви (рядом с кнопкой-каплей на всю ширину потока)
         self.flow_drop_input = QLineEdit(self)
@@ -594,12 +601,22 @@ class QuestTreeHUD(QWidget):
 
     def close_active_flow(self) -> None:
         """Закрытие открытого потока капель по клику на двойную спираль."""
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
         self._active_flow_id = None
         self._active_flow = None
         self._active_flow_drops.clear()
         self._flow_input_active = False
         self.flow_drop_input.setVisible(False)
         self.update()
+
+    def _tick_pending_drop_anim(self) -> None:
+        """Обновление живой анимации точек у капли ожидания ИИ."""
+        if self._pending_flow_drop is not None:
+            self._pending_dot_phase = (self._pending_dot_phase + 1) % 4
+            self.update()
+        else:
+            self._pending_anim_timer.stop()
 
     @staticmethod
     def _detect_eira_emotion(content: str) -> str:
@@ -667,24 +684,112 @@ class QuestTreeHUD(QWidget):
         return max(44.0, float(rect.height() + 32.0))
 
     def _submit_new_flow_drop(self) -> None:
-        """Отправка новой капли мысли в поток."""
+        """Отправка новой капли мысли в поток с неблокирующим откликом и живым статусом ИИ."""
         text = self.flow_drop_input.text().strip()
         if not text or not self._active_flow_id:
+            return
+        if self._flow_worker is not None and self._flow_worker.isRunning():
             return
 
         quest_id = self.active_quest_id
         flow_id = self._active_flow_id
 
         try:
-            self.node.post_flow_drop(quest_id=quest_id, flow_id=flow_id, content=text)
+            user_drop = self.node.triad.create_user_drop(
+                quest_id=quest_id,
+                flow_id=flow_id,
+                content=text,
+            )
         except Exception as e:
-            print(f"Error posting flow drop: {e}")
+            print(f"Error creating flow drop: {e}")
+            return
 
         self.flow_drop_input.clear()
         self._flow_input_active = False
         self.flow_drop_input.setVisible(False)
         self._load_active_flow_drops()
         self._scroll_to_flow_bottom()
+        self.update()
+
+        target = self.node.triad.resolve_target(flow_id, text)
+        if target == AddressingKind.NONE:
+            return
+
+        if target == AddressingKind.TO_LADOMIR:
+            author_name = "Ладомир"
+            author_pk = self.node.triad.ladomir_pk
+            init_status = "Ладомир: осмысляю обращение"
+        else:
+            author_name = "Эйра"
+            author_pk = self.node.triad.eira_pk
+            init_status = "Эйра: настраиваюсь на поток"
+
+        flow_kind = self._active_flow.kind if self._active_flow else FlowKind.CONVERSATION
+        self._pending_dot_phase = 0
+        self._pending_flow_drop = FlowDrop(
+            id="pending-ai-status",
+            quest_id=quest_id,
+            flow_id=flow_id,
+            flow_kind=flow_kind,
+            kind=DropKind.TEXT,
+            author_pubkey=author_pk,
+            author_name=author_name,
+            content=init_status,
+            created_at="",
+            signature="",
+        )
+        self._active_flow_drops.append(self._pending_flow_drop)
+        self._pending_anim_timer.start(420)
+        self._scroll_to_flow_bottom()
+        self.update()
+
+        worker = FlowDropWorker(self.node, quest_id, flow_id, user_drop, target, parent=self)
+        self._flow_worker = worker
+        worker.status_changed.connect(self._on_hud_worker_status)
+        worker.replies_ready.connect(self._on_hud_worker_replies)
+        worker.failed.connect(self._on_hud_worker_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_hud_worker_status(self, status_text: str) -> None:
+        if self._pending_flow_drop is None:
+            return
+        clean_status = status_text.rstrip(".")
+        author_name = self._pending_flow_drop.author_name
+        author_pk = self._pending_flow_drop.author_pubkey
+        if clean_status.startswith("Ладомир:"):
+            author_name = "Ладомир"
+            author_pk = self.node.triad.ladomir_pk
+        elif clean_status.startswith("Эйра:"):
+            author_name = "Эйра"
+            author_pk = self.node.triad.eira_pk
+
+        self._pending_flow_drop = self._pending_flow_drop.model_copy(
+            update={
+                "author_name": author_name,
+                "author_pubkey": author_pk,
+                "content": clean_status,
+            }
+        )
+        # Обновляем заглушку в конце активного списка
+        self._active_flow_drops = [d for d in self._active_flow_drops if d.id != "pending-ai-status"]
+        self._active_flow_drops.append(self._pending_flow_drop)
+        self._scroll_to_flow_bottom()
+        self.update()
+
+    def _on_hud_worker_replies(self, replies: list) -> None:
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
+        self._flow_worker = None
+        self._load_active_flow_drops()
+        self._scroll_to_flow_bottom()
+        self.update()
+
+    def _on_hud_worker_failed(self, err: str) -> None:
+        self._pending_anim_timer.stop()
+        self._pending_flow_drop = None
+        self._flow_worker = None
+        self._load_active_flow_drops()
         self.update()
 
     def _clear_copied_drop_badge(self) -> None:
@@ -3409,37 +3514,49 @@ class QuestTreeHUD(QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(bubble_rect, 10.0, 10.0)
 
-        # Значок копирования / индикатор "✔ Скопировано"
-        if self._copied_drop_id == drop.id:
-            font_badge = QFont("Georgia", 8, QFont.Bold)
-            painter.setFont(font_badge)
-            painter.setPen(QColor(34, 197, 94, 245) if night else QColor(254, 240, 138, 255))
-            badge_rect = QRectF(bubble_rect.right() - 95.0, bubble_rect.top() + 4.0, 88.0, 14.0)
-            painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, "✔ Скопировано")
-        elif self._hovered_flow_drop_id == drop.id:
-            font_badge = QFont("Georgia", 9)
-            painter.setFont(font_badge)
-            painter.setPen(QColor(254, 240, 138, 160) if not night else QColor(226, 232, 240, 160))
-            badge_rect = QRectF(bubble_rect.right() - 22.0, bubble_rect.top() + 4.0, 16.0, 14.0)
-            painter.drawText(badge_rect, Qt.AlignCenter, "⧉")
+        is_pending = (drop.id == "pending-ai-status")
 
-        font = QFont("Georgia", 11)
-        painter.setFont(font)
-        painter.setPen(text_color)
-        text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
-        painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+        # Значок копирования / индикатор "✔ Скопировано" (скрываем на маяке ожидания)
+        if not is_pending:
+            if self._copied_drop_id == drop.id:
+                font_badge = QFont("Georgia", 8, QFont.Bold)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(34, 197, 94, 245) if night else QColor(254, 240, 138, 255))
+                badge_rect = QRectF(bubble_rect.right() - 95.0, bubble_rect.top() + 4.0, 88.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, "✔ Скопировано")
+            elif self._hovered_flow_drop_id == drop.id:
+                font_badge = QFont("Georgia", 9)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(254, 240, 138, 160) if not night else QColor(226, 232, 240, 160))
+                badge_rect = QRectF(bubble_rect.right() - 22.0, bubble_rect.top() + 4.0, 16.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignCenter, "⧉")
 
-        time_str = ""
-        try:
-            time_str = datetime.fromisoformat(drop.created_at).strftime("%H:%M")
-        except Exception:
-            pass
-        if time_str:
-            font_time = QFont("sans-serif", 9)
-            painter.setFont(font_time)
-            painter.setPen(time_color)
-            time_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.bottom() - 18.0, bubble_rect.width() - 24.0, 14.0)
-            painter.drawText(time_rect, Qt.AlignRight | Qt.AlignVCenter, time_str)
+        if is_pending:
+            font = QFont("Georgia", 11, QFont.Normal, True)
+            painter.setFont(font)
+            painter.setPen(QColor(254, 240, 138, 215))
+            dots = "." * self._pending_dot_phase
+            display_text = f"⏳ {drop.content.rstrip('.')}{dots}"
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 16.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, display_text)
+        else:
+            font = QFont("Georgia", 11)
+            painter.setFont(font)
+            painter.setPen(text_color)
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+
+            time_str = ""
+            try:
+                time_str = datetime.fromisoformat(drop.created_at).strftime("%H:%M")
+            except Exception:
+                pass
+            if time_str:
+                font_time = QFont("sans-serif", 9)
+                painter.setFont(font_time)
+                painter.setPen(time_color)
+                time_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.bottom() - 18.0, bubble_rect.width() - 24.0, 14.0)
+                painter.drawText(time_rect, Qt.AlignRight | Qt.AlignVCenter, time_str)
 
         painter.restore()
 
@@ -3562,36 +3679,48 @@ class QuestTreeHUD(QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(bubble_rect, 10.0, 10.0)
 
-        # Значок копирования / индикатор "✔ Скопировано"
-        if self._copied_drop_id == drop.id:
-            font_badge = QFont("Georgia", 8, QFont.Bold)
-            painter.setFont(font_badge)
-            painter.setPen(QColor(34, 197, 94, 245) if night else QColor(254, 240, 138, 255))
-            badge_rect = QRectF(bubble_rect.right() - 95.0, bubble_rect.top() + 4.0, 88.0, 14.0)
-            painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, "✔ Скопировано")
-        elif self._hovered_flow_drop_id == drop.id:
-            font_badge = QFont("Georgia", 9)
-            painter.setFont(font_badge)
-            painter.setPen(QColor(254, 240, 138, 160) if not night else QColor(226, 232, 240, 160))
-            badge_rect = QRectF(bubble_rect.right() - 22.0, bubble_rect.top() + 4.0, 16.0, 14.0)
-            painter.drawText(badge_rect, Qt.AlignCenter, "⧉")
+        is_pending = (drop.id == "pending-ai-status")
 
-        font = QFont("Georgia", 11)
-        painter.setFont(font)
-        painter.setPen(text_color)
-        text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
-        painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+        # Значок копирования / индикатор "✔ Скопировано" (скрываем на маяке ожидания)
+        if not is_pending:
+            if self._copied_drop_id == drop.id:
+                font_badge = QFont("Georgia", 8, QFont.Bold)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(34, 197, 94, 245) if night else QColor(254, 240, 138, 255))
+                badge_rect = QRectF(bubble_rect.right() - 95.0, bubble_rect.top() + 4.0, 88.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, "✔ Скопировано")
+            elif self._hovered_flow_drop_id == drop.id:
+                font_badge = QFont("Georgia", 9)
+                painter.setFont(font_badge)
+                painter.setPen(QColor(254, 240, 138, 160) if not night else QColor(226, 232, 240, 160))
+                badge_rect = QRectF(bubble_rect.right() - 22.0, bubble_rect.top() + 4.0, 16.0, 14.0)
+                painter.drawText(badge_rect, Qt.AlignCenter, "⧉")
 
-        time_str = ""
-        try:
-            time_str = datetime.fromisoformat(drop.created_at).strftime("%H:%M")
-        except Exception:
-            pass
-        if time_str:
-            font_time = QFont("sans-serif", 9)
-            painter.setFont(font_time)
-            painter.setPen(time_color)
-            time_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.bottom() - 18.0, bubble_rect.width() - 24.0, 14.0)
-            painter.drawText(time_rect, Qt.AlignRight | Qt.AlignVCenter, time_str)
+        if is_pending:
+            font = QFont("Georgia", 11, QFont.Normal, True)
+            painter.setFont(font)
+            painter.setPen(QColor(254, 240, 138, 215))
+            dots = "." * self._pending_dot_phase
+            display_text = f"⏳ {drop.content.rstrip('.')}{dots}"
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 16.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, display_text)
+        else:
+            font = QFont("Georgia", 11)
+            painter.setFont(font)
+            painter.setPen(text_color)
+            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+
+            time_str = ""
+            try:
+                time_str = datetime.fromisoformat(drop.created_at).strftime("%H:%M")
+            except Exception:
+                pass
+            if time_str:
+                font_time = QFont("sans-serif", 9)
+                painter.setFont(font_time)
+                painter.setPen(time_color)
+                time_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.bottom() - 18.0, bubble_rect.width() - 24.0, 14.0)
+                painter.drawText(time_rect, Qt.AlignRight | Qt.AlignVCenter, time_str)
 
         painter.restore()

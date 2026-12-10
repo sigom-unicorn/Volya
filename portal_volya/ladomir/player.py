@@ -10,12 +10,13 @@ Function Calling для исследования и изменения кодо�
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
 from google.genai import types
 
+from portal_volya.ai_core.tools import wrap_tools_with_status
 from portal_volya.core.models import FlowKind
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.ladomir.tools import LadomirTools
@@ -90,6 +91,7 @@ class LadomirPlayer:
         participant_pubkeys: Optional[List[str]] = None,
         flow_summary: Optional[str] = None,
         conversation_history: Optional[List[dict]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
     ) -> LadomirReply:
         """
         Генерация ответа Ладомира на зов соратника с поддержкой вызова инструментов Зодчего.
@@ -134,7 +136,11 @@ class LadomirPlayer:
             "- read_ai_subconscious / write_ai_subconscious: ассоциативный поиск и запись инсайтов Подсознания.\n\n"
             "Когда Сиг просит изменить, проверить или улучшить код — действуй самостоятельно!\n"
             "Сначала исследуй нужный файл, внеси точечную правку, при необходимости проверь тестами,\n"
-            "и только затем лаконично и ясно ответь Сигу о результате по Ладу."
+            "и только затем лаконично и ясно ответь Сигу о результате по Ладу.\n\n"
+            "КРИТИЧЕСКОЕ ПРАВИЛО ВЫЗОВА ИНСТРУМЕНТОВ:\n"
+            "- ЗАПРЕЩЕНО писать в тексте обещания вроде «Сейчас я использую list_dir...» или «Я прочитаю файл...».\n"
+            "- Вызывай нужный инструмент СРАЗУ молча через механизм function calling (без предварительного текста).\n"
+            "- Пиши текстовый ответ Сигу ТОЛЬКО ПОСЛЕ того, как получил реальный результат от инструментов."
         )
         full_system_prompt = system_prompt + tools_guide
 
@@ -148,13 +154,16 @@ class LadomirPlayer:
                 history.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=text)]))
 
         # 3. Настройка генерации с нативными инструментами Зодчего и разума
+        tools_list = wrap_tools_with_status(self.tools.as_list(), "Ладомир", on_status)
         config = types.GenerateContentConfig(
             system_instruction=full_system_prompt,
-            tools=self.tools.as_list(),
+            tools=tools_list,
             temperature=0.5,
         )
 
         try:
+            if on_status:
+                on_status("Ладомир: осмысляю обращение...")
             chat = self.client.chats.create(
                 model=self.model,
                 config=config,

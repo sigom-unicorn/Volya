@@ -274,3 +274,25 @@ def test_ladomir_prompt_consciousness_and_subconscious(temp_node_with_genesis):
     assert "write_ai_consciousness" in prompt
     assert "read_ai_subconscious" in prompt
     assert "write_ai_subconscious" in prompt
+
+
+def test_wrap_tools_with_status(temp_project: Path):
+    """Проверка трансляции живого статуса вызова инструментов без потери метаданных SDK."""
+    from google.genai import _extra_utils
+    from portal_volya.ai_core.tools import wrap_tools_with_status
+
+    tools = LadomirTools(project_root=temp_project)
+    statuses: list[str] = []
+    wrapped = wrap_tools_with_status(tools.as_list(), "Ладомир", on_status=statuses.append)
+
+    assert len(wrapped) == len(tools.as_list())
+    list_dir_fn = next(fn for fn in wrapped if fn.__name__ == "list_dir")
+    assert list_dir_fn.__doc__ is not None
+
+    # Проверяем совместимость с конвертером аргументов Google GenAI SDK
+    conv = _extra_utils.convert_argument_from_function({"directory": "."}, list_dir_fn)
+    assert conv == {"directory": "."}
+
+    res = list_dir_fn(".")
+    assert "[FILE] hello.py" in res
+    assert statuses == ["Ладомир: изучаю структуру папки (list_dir)..."]

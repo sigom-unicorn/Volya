@@ -8,12 +8,13 @@ Function Calling без посторонних фреймворков и над�
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
 from google.genai import types
 
+from portal_volya.ai_core.tools import wrap_tools_with_status
 from portal_volya.core.models import FlowKind
 from portal_volya.eira.prompt import build_eira_system_prompt
 from portal_volya.eira.tools import EiraTools
@@ -85,6 +86,7 @@ class EiraPlayer:
         participant_pubkeys: Optional[List[str]] = None,
         flow_summary: Optional[str] = None,
         conversation_history: Optional[List[dict]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
     ) -> EiraReply:
         """
         Генерация ответа Эйры на послание вольного игрока.
@@ -125,13 +127,16 @@ class EiraPlayer:
                 history.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=text)]))
 
         # 3. Настройка генерации с нативными инструментами EiraTools
+        tools_list = wrap_tools_with_status(self.tools.as_list(), "Эйра", on_status)
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
-            tools=self.tools.as_list(),
+            tools=tools_list,
             temperature=0.7,
         )
 
         try:
+            if on_status:
+                on_status("Эйра: слушаю и настраиваюсь...")
             chat = self.client.chats.create(
                 model=self.model,
                 config=config,

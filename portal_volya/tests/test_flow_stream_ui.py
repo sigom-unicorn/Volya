@@ -128,6 +128,62 @@ def test_quest_tree_dual_arc_flow_menu(qapp):
         gc.collect()
 
 
+def test_async_flow_drop_with_pending_status(qapp):
+    """Проверка неблокирующей отправки капли, капли-маяка со статусом и замены на ответ ИИ."""
+    import time
+    from unittest.mock import patch
+    from portal_volya.ladomir.player import LadomirReply
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        lad_pk = node.triad.ladomir_pk
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            kind=FlowKind.DIALOGUE,
+            title="Зодчество с Ладомиром",
+            participants=[lad_pk],
+        )
+
+        hud = QuestTreeHUD(node)
+        hud.resize(1200, 800)
+        hud.open_flow(flow.id)
+
+        def fake_ladomir_reply(**kwargs):
+            on_status = kwargs.get("on_status")
+            if on_status:
+                on_status("Ладомир: изучаю структуру папки (list_dir)...")
+            time.sleep(0.08)
+            return LadomirReply(text="Готово, Сиг! Структура проверена по Ладу.", tools_called=["list_dir"])
+
+        with patch.object(node.ladomir, "generate_reply", side_effect=fake_ladomir_reply):
+            hud.flow_drop_input.setText("@лад проверь структуру")
+            hud._submit_new_flow_drop()
+
+            # 1. Мгновенно появились капля Сига и капля-маяк со статусом
+            assert len(hud._active_flow_drops) == 2
+            assert hud._active_flow_drops[0].content == "@лад проверь структуру"
+            assert hud._active_flow_drops[1].id == "pending-ai-status"
+            assert "Ладомир:" in hud._active_flow_drops[1].content
+
+            # 2. Прокачиваем события Qt, пока рабочий поток не завершится
+            deadline = time.time() + 3.0
+            while hud._flow_worker is not None and time.time() < deadline:
+                qapp.processEvents()
+                time.sleep(0.02)
+            qapp.processEvents()
+
+            # 3. Маяк исчез, а в потоке появился реальный ответ Ладомира
+            assert hud._pending_flow_drop is None
+            assert all(d.id != "pending-ai-status" for d in hud._active_flow_drops)
+            assert len(hud._active_flow_drops) == 2
+            assert hud._active_flow_drops[1].content == "Готово, Сиг! Структура проверена по Ладу."
+
+        hud.deleteLater()
+        node.close()
+        del node
+        gc.collect()
+
+
 def test_quest_flow_stream_view(qapp):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")

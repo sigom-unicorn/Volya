@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -37,8 +37,46 @@ from PySide6.QtWidgets import (
 
 from portal_volya.core.models import DropKind, FlowDrop, FlowKind, QuestFlow
 from portal_volya.node import VolyaNode
+from portal_volya.triad.engine import AddressingKind
 from portal_volya.ui_desktop.auth_dialogs import make_circular_pixmap
 from portal_volya.ui_desktop.avatar_generator import generate_default_avatar_png
+
+
+class FlowDropWorker(QThread):
+    """Фоновый рабочий поток для генерации отклика Эйры и Ладомира без заморозки UI."""
+
+    status_changed = Signal(str)
+    replies_ready = Signal(list)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        node: VolyaNode,
+        quest_id: str,
+        flow_id: str,
+        user_drop: FlowDrop,
+        target: AddressingKind,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.node = node
+        self.quest_id = quest_id
+        self.flow_id = flow_id
+        self.user_drop = user_drop
+        self.target = target
+
+    def run(self) -> None:
+        try:
+            replies = self.node.triad.respond_to_drop(
+                quest_id=self.quest_id,
+                flow_id=self.flow_id,
+                user_drop=self.user_drop,
+                target=self.target,
+                on_status=lambda msg: self.status_changed.emit(msg),
+            )
+            self.replies_ready.emit([r for r in replies if r is not None])
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class EtherealDropItem(QWidget):
@@ -56,6 +94,8 @@ class EtherealDropItem(QWidget):
         is_mine: bool,
         avatar_pixmap: Optional[QPixmap] = None,
         is_night: bool = True,
+        pending: bool = False,
+        status_text: str = "",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -63,9 +103,38 @@ class EtherealDropItem(QWidget):
         self.is_mine = is_mine
         self.avatar_pixmap = avatar_pixmap
         self.is_night = is_night
+        self.pending = pending
+        self._status_base = status_text or drop.content
+        self._dot_phase = 0
+        self._lbl_content: Optional[QLabel] = None
+        self._anim_timer: Optional[QTimer] = None
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._build_ui()
+
+        if self.pending:
+            self._anim_timer = QTimer(self)
+            self._anim_timer.timeout.connect(self._tick_pending_anim)
+            self._anim_timer.start(420)
+
+    def _tick_pending_anim(self) -> None:
+        self._dot_phase = (self._dot_phase + 1) % 4
+        if self._lbl_content is not None:
+            dots = "." * self._dot_phase
+            self._lbl_content.setText(f"⏳ {self._status_base.rstrip('.')}{dots}")
+
+    def set_status(self, text: str) -> None:
+        """Обновление текста живого статуса внутри капли ожидания."""
+        self._status_base = text.rstrip(".")
+        if self._lbl_content is not None:
+            dots = "." * self._dot_phase
+            self._lbl_content.setText(f"⏳ {self._status_base}{dots}")
+
+    def stop_animation(self) -> None:
+        if self._anim_timer is not None:
+            self._anim_timer.stop()
+            self._anim_timer.deleteLater()
+            self._anim_timer = None
 
     def _format_time(self, iso_str: str) -> str:
         try:
@@ -87,13 +156,16 @@ class EtherealDropItem(QWidget):
         bubble_layout.setSpacing(4)
 
         # Текст мысли/капли
-        lbl_content = QLabel(self.drop.content, bubble)
+        initial_text = f"⏳ {self._status_base.rstrip('.')}" if self.pending else self.drop.content
+        lbl_content = QLabel(initial_text, bubble)
         lbl_content.setWordWrap(True)
         lbl_content.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lbl_content = lbl_content
 
-        # Время внизу справа
-        time_str = self._format_time(self.drop.created_at)
+        # Время внизу справа (в режиме ожидания скрыто)
+        time_str = "" if self.pending else self._format_time(self.drop.created_at)
         lbl_time = QLabel(time_str, bubble)
+        lbl_time.setVisible(not self.pending)
         lbl_time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         lbl_time.setStyleSheet("font-size: 10px; color: rgba(255, 255, 255, 0.42); font-family: sans-serif;")
 
@@ -283,6 +355,8 @@ class QuestFlowStreamView(QFrame):
         self.node = node
         self.current_flow: Optional[QuestFlow] = None
         self._avatar_cache: dict[str, QPixmap] = {}
+        self._active_worker: Optional[FlowDropWorker] = None
+        self._pending_item: Optional[EtherealDropItem] = None
 
         self.setObjectName("questFlowStream")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -468,32 +542,95 @@ class QuestFlowStreamView(QFrame):
         self._avatar_cache[pubkey] = pix
         return pix
 
+    def _clear_pending_item(self) -> None:
+        if self._pending_item is not None:
+            self._pending_item.stop_animation()
+            self.drops_layout.removeWidget(self._pending_item)
+            self._pending_item.deleteLater()
+            self._pending_item = None
+
     def _on_drop_submitted(self, content: str) -> None:
-        """Добавление капли сока в активный поток."""
+        """Добавление капли сока в активный поток с неблокирующим откликом ИИ."""
         if not self.current_flow:
+            return
+        if self._active_worker is not None and self._active_worker.isRunning():
             return
 
         qid = self.current_flow.quest_id or "quest-volya-root"
         fid = self.current_flow.id
 
-        res = self.node.post_flow_drop(
+        user_drop = self.node.triad.create_user_drop(
             quest_id=qid,
             flow_id=fid,
             content=content,
             kind=DropKind.TEXT,
         )
 
-        user_drop = res[0]
-        all_replies = getattr(res, "all_responses", [res[1]] if len(res) > 1 and res[1] else [])
-
         user_pix = self._get_player_avatar(user_drop.author_pubkey, user_drop.author_name)
         user_item = EtherealDropItem(user_drop, is_mine=True, avatar_pixmap=user_pix, is_night=True)
         self.drops_layout.insertWidget(self.drops_layout.count() - 1, user_item)
+        QTimer.singleShot(30, self._scroll_to_bottom)
 
+        target = self.node.triad.resolve_target(fid, content)
+        if target == AddressingKind.NONE:
+            return
+
+        if target == AddressingKind.TO_LADOMIR:
+            author_name = "Ладомир"
+            author_pk = self.node.triad.ladomir_pk
+            init_status = "Ладомир: осмысляю обращение"
+        else:
+            author_name = "Эйра"
+            author_pk = self.node.triad.eira_pk
+            init_status = "Эйра: настраиваюсь на поток"
+
+        pending_drop = FlowDrop(
+            id="pending-ai-status",
+            quest_id=qid,
+            flow_id=fid,
+            flow_kind=self.current_flow.kind,
+            kind=DropKind.TEXT,
+            author_pubkey=author_pk,
+            author_name=author_name,
+            content=init_status,
+            created_at="",
+            signature="",
+        )
+        pending_pix = self._get_player_avatar(author_pk, author_name)
+        self._clear_pending_item()
+        self._pending_item = EtherealDropItem(
+            pending_drop,
+            is_mine=False,
+            avatar_pixmap=pending_pix,
+            is_night=True,
+            pending=True,
+            status_text=init_status,
+        )
+        self.drops_layout.insertWidget(self.drops_layout.count() - 1, self._pending_item)
+        QTimer.singleShot(40, self._scroll_to_bottom)
+
+        worker = FlowDropWorker(self.node, qid, fid, user_drop, target, parent=self)
+        self._active_worker = worker
+        worker.status_changed.connect(self._on_worker_status)
+        worker.replies_ready.connect(self._on_worker_replies)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_worker_status(self, status_text: str) -> None:
+        if self._pending_item is not None:
+            self._pending_item.set_status(status_text)
+
+    def _on_worker_replies(self, all_replies: list) -> None:
+        self._clear_pending_item()
+        self._active_worker = None
         for reply_drop in all_replies:
             if reply_drop:
                 pix = self._get_player_avatar(reply_drop.author_pubkey, reply_drop.author_name)
                 ai_item = EtherealDropItem(reply_drop, is_mine=False, avatar_pixmap=pix, is_night=True)
                 self.drops_layout.insertWidget(self.drops_layout.count() - 1, ai_item)
-
         QTimer.singleShot(50, self._scroll_to_bottom)
+
+    def _on_worker_failed(self, err: str) -> None:
+        self._clear_pending_item()
+        self._active_worker = None

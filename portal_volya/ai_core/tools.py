@@ -11,7 +11,58 @@
    - Returns
 """
 
+import functools
 from typing import Any, Callable, Dict, List, Optional, Union
+
+
+TOOL_STATUS_LABELS: Dict[str, str] = {
+    "read_file": "читаю файл",
+    "edit_file": "вношу правку в код",
+    "write_file": "создаю файл",
+    "list_dir": "изучаю структуру папки",
+    "search_codebase": "ищу в кодовой базе",
+    "run_command": "выполняю команду",
+    "launch_preview_portal": "открываю окно предпросмотра",
+    "read_ai_consciousness": "обращаюсь к Сознанию",
+    "write_ai_consciousness": "запечатлеваю в Сознании",
+    "read_ai_subconscious": "вспоминаю в Подсознании",
+    "write_ai_subconscious": "фиксирую инсайт",
+    "get_kon_concept": "сверяюсь с Коном",
+    "get_quest_info": "читаю паспорт квеста",
+    "get_player_info": "смотрю профиль игрока",
+    "list_tree_branches": "осматриваю ветви Древа",
+    "find_quests_by_need": "ищу квесты по потребности",
+    "capture_portal_view": "смотрю на полотно Портала",
+}
+
+
+def wrap_tools_with_status(
+    tools: List[Callable[..., Any]],
+    player_name: str,
+    on_status: Optional[Callable[[str], None]] = None,
+) -> List[Callable[..., Any]]:
+    """
+    Оборачивает функции инструментов для трансляции живого статуса вызова в UI.
+    Сохраняет __name__, __doc__ и __annotations__ через functools.wraps для Google GenAI SDK.
+    """
+    if on_status is None:
+        return tools
+
+    wrapped_tools: List[Callable[..., Any]] = []
+    for fn in tools:
+        fn_name = getattr(fn, "__name__", "tool")
+        label = TOOL_STATUS_LABELS.get(fn_name, f"вызываю {fn_name}")
+
+        @functools.wraps(fn)
+        def _wrapper(*args: Any, _fn: Callable[..., Any] = fn, _name: str = fn_name, _lbl: str = label, **kwargs: Any) -> Any:
+            try:
+                on_status(f"{player_name}: {_lbl} ({_name})...")
+            except Exception:
+                pass
+            return _fn(*args, **kwargs)
+
+        wrapped_tools.append(_wrapper)
+    return wrapped_tools
 
 
 class AIConsciousnessTools:

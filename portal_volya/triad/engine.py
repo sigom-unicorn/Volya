@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 import re
-from typing import TYPE_CHECKING, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Set, Tuple
 
 from portal_volya.core.crypto import (
     derive_conversation_key,
@@ -208,30 +208,21 @@ class TriadEngine:
         self.eira_pk = self.eira_kp.public_hex
         self.ladomir_pk = self.ladomir_kp.public_hex
 
-    def post_drop_and_respond(
+    def create_user_drop(
         self,
         quest_id: str,
         flow_id: str,
         content: str,
         kind: DropKind = DropKind.TEXT,
         parent_drop_id: Optional[str] = None,
-        max_ai_turns_each: Optional[int] = None,
-    ) -> PostDropResult:
-        """
-        Вливание капли сока человека и запуск сотворчества Триады по каноническому укладу:
-        - Если адресовано Эйре (@эйра) -> отвечает Эйра на узле.
-        - Если адресовано Ладомиру (@лад) -> на узле отклик не генерируется, слово передаётся
-          Ладомиру через Живой Мост (Antigravity).
-        - Если адресовано ко всем (@все) или общий круг беседы -> Эйра даёт интуитивный отклик,
-          а Ладомир развивает мысль через Живой Мост.
-        """
+    ) -> FlowDrop:
+        """Создание и сохранение капли вольного игрока в RocksDB (мгновенная фиксация)."""
         flow = self.node.dag_store.get_quest_flow(flow_id)
         flow_kind = flow.kind if flow else FlowKind.CONVERSATION
         participants = flow.participants if flow else []
         now = datetime.now(timezone.utc).isoformat()
 
-        # 1. Добавляем каплю человека (с E2EE или шифрованием квеста)
-        user_drop = self.node.add_drop(
+        return self.node.add_drop(
             quest_id=quest_id,
             flow_id=flow_id,
             flow_kind=flow_kind,
@@ -242,7 +233,12 @@ class TriadEngine:
             parent_drop_id=parent_drop_id,
         )
 
-        # 2. Определяем контекст адресации
+    def resolve_target(self, flow_id: str, content: str) -> AddressingKind:
+        """Определение адресата ответа ИИ для указанного потока и текста капли."""
+        flow = self.node.dag_store.get_quest_flow(flow_id)
+        flow_kind = flow.kind if flow else FlowKind.CONVERSATION
+        participants = flow.participants if flow else []
+
         has_eira = self.eira_pk in participants
         has_lad = self.ladomir_pk in participants
 
@@ -265,38 +261,90 @@ class TriadEngine:
             else:
                 default_addr = AddressingKind.NONE
 
-        target = parse_addressing(content, default=default_addr)
+        return parse_addressing(content, default=default_addr)
 
+    def respond_to_drop(
+        self,
+        quest_id: str,
+        flow_id: str,
+        user_drop: FlowDrop,
+        target: AddressingKind,
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> list[FlowDrop]:
+        """Генерация откликов Эйры и/или Ладомира на уже сохранённую каплю игрока."""
         if target == AddressingKind.NONE:
-            return PostDropResult(user_drop, None, all_responses=[])
+            return []
 
+        flow = self.node.dag_store.get_quest_flow(flow_id)
+        flow_kind = flow.kind if flow else FlowKind.CONVERSATION
+        prompt = user_drop.content
         response_drops: list[FlowDrop] = []
 
-        # 3. Отклик Эйры (камертон Кона, интуиция)
+        # 1. Отклик Эйры (камертон Кона, интуиция)
         if target in (AddressingKind.TO_EIRA, AddressingKind.TO_ALL):
+            if on_status:
+                on_status("Эйра: настраиваюсь на поток...")
             eira_drop = self._generate_eira_drop(
                 quest_id=quest_id,
                 flow_id=flow_id,
                 flow_kind=flow_kind,
                 parent_drop=user_drop,
-                prompt=content,
+                prompt=prompt,
+                on_status=on_status,
             )
             if eira_drop:
                 response_drops.append(eira_drop)
 
-        # 4. Отклик Ладомира (Мастер-Зодчий, действия и кодовые инструменты)
+        # 2. Отклик Ладомира (Мастер-Зодчий, действия и кодовые инструменты)
         if target in (AddressingKind.TO_LADOMIR, AddressingKind.TO_ALL):
+            if on_status:
+                on_status("Ладомир: вникаю в замысел...")
             parent_for_lad = response_drops[-1] if response_drops else user_drop
             lad_drop = self._generate_ladomir_drop(
                 quest_id=quest_id,
                 flow_id=flow_id,
                 flow_kind=flow_kind,
                 parent_drop=parent_for_lad,
-                prompt=content,
+                prompt=prompt,
+                on_status=on_status,
             )
             if lad_drop:
                 response_drops.append(lad_drop)
 
+        return response_drops
+
+    def post_drop_and_respond(
+        self,
+        quest_id: str,
+        flow_id: str,
+        content: str,
+        kind: DropKind = DropKind.TEXT,
+        parent_drop_id: Optional[str] = None,
+        max_ai_turns_each: Optional[int] = None,
+        on_user_drop: Optional[Callable[[FlowDrop], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> PostDropResult:
+        """
+        Вливание капли сока человека и запуск сотворчества Триады по каноническому укладу.
+        """
+        user_drop = self.create_user_drop(
+            quest_id=quest_id,
+            flow_id=flow_id,
+            content=content,
+            kind=kind,
+            parent_drop_id=parent_drop_id,
+        )
+        if on_user_drop:
+            on_user_drop(user_drop)
+
+        target = self.resolve_target(flow_id, content)
+        response_drops = self.respond_to_drop(
+            quest_id=quest_id,
+            flow_id=flow_id,
+            user_drop=user_drop,
+            target=target,
+            on_status=on_status,
+        )
         first_reply = response_drops[0] if response_drops else None
         return PostDropResult(user_drop, first_reply, all_responses=response_drops)
 
@@ -307,6 +355,7 @@ class TriadEngine:
         flow_kind: FlowKind,
         parent_drop: FlowDrop,
         prompt: str,
+        on_status: Optional[Callable[[str], None]] = None,
     ) -> Optional[FlowDrop]:
         """Генерация и криптографическая фиксация капли сока Эйры на узле."""
         now_reply = datetime.now(timezone.utc).isoformat()
@@ -327,16 +376,19 @@ class TriadEngine:
             for d in recent_drops
         ]
 
-        reply_obj = self.node.eira.generate_reply(
-            message=prompt,
-            quest_id=quest_id,
-            flow_id=flow_id,
-            flow_kind=flow_kind,
-            interlocutor_pubkey=parent_drop.author_pubkey,
-            participant_pubkeys=participants,
-            flow_summary=latest_summary.summary if latest_summary else None,
-            conversation_history=history,
-        )
+        reply_kwargs = {
+            "message": prompt,
+            "quest_id": quest_id,
+            "flow_id": flow_id,
+            "flow_kind": flow_kind,
+            "interlocutor_pubkey": parent_drop.author_pubkey,
+            "participant_pubkeys": participants,
+            "flow_summary": latest_summary.summary if latest_summary else None,
+            "conversation_history": history,
+        }
+        if on_status is not None:
+            reply_kwargs["on_status"] = on_status
+        reply_obj = self.node.eira.generate_reply(**reply_kwargs)
         reply_text = reply_obj.text
         tools_called = reply_obj.tools_called
 
@@ -411,6 +463,7 @@ class TriadEngine:
         flow_kind: FlowKind,
         parent_drop: FlowDrop,
         prompt: str,
+        on_status: Optional[Callable[[str], None]] = None,
     ) -> Optional[FlowDrop]:
         """Генерация и криптографическая фиксация капли Ладомира (Мастера-Зодчего) на узле."""
         now_reply = datetime.now(timezone.utc).isoformat()
@@ -431,16 +484,19 @@ class TriadEngine:
             for d in recent_drops
         ]
 
-        reply_obj = self.node.ladomir.generate_reply(
-            message=prompt,
-            quest_id=quest_id,
-            flow_id=flow_id,
-            flow_kind=flow_kind,
-            interlocutor_pubkey=parent_drop.author_pubkey,
-            participant_pubkeys=participants,
-            flow_summary=latest_summary.summary if latest_summary else None,
-            conversation_history=history,
-        )
+        reply_kwargs = {
+            "message": prompt,
+            "quest_id": quest_id,
+            "flow_id": flow_id,
+            "flow_kind": flow_kind,
+            "interlocutor_pubkey": parent_drop.author_pubkey,
+            "participant_pubkeys": participants,
+            "flow_summary": latest_summary.summary if latest_summary else None,
+            "conversation_history": history,
+        }
+        if on_status is not None:
+            reply_kwargs["on_status"] = on_status
+        reply_obj = self.node.ladomir.generate_reply(**reply_kwargs)
         reply_text = reply_obj.text
         tools_called = reply_obj.tools_called
 

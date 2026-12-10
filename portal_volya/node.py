@@ -737,6 +737,8 @@ class VolyaNode:
         kind: DropKind = DropKind.TEXT,
         parent_drop_id: Optional[str] = None,
         max_ai_turns_each: Optional[int] = None,
+        on_user_drop: Optional[Any] = None,
+        on_status: Optional[Any] = None,
     ) -> PostDropResult:
         """
         Добавление новой капли в поток сотворчества.
@@ -755,6 +757,8 @@ class VolyaNode:
             kind=kind,
             parent_drop_id=parent_drop_id,
             max_ai_turns_each=max_ai_turns_each,
+            on_user_drop=on_user_drop,
+            on_status=on_status,
         )
 
     # -----------------------------------------------------------------
