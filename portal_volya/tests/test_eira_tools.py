@@ -102,9 +102,9 @@ def test_eira_player_init_and_tools_list(temp_node_with_genesis):
     """Проверка инициализации EiraPlayer и интеграции с EiraTools."""
     store, _, _, _ = temp_node_with_genesis
 
-    import os
     player = EiraPlayer(store=store)
-    assert player.api_key == os.getenv("GOOGLE_API_KEY")
+    assert player.provider_name in ("gemini", "openai")
+    assert player.model
     assert len(player.tools.as_list()) >= 7
 
     # Проверка вызова диспетчера инструментов

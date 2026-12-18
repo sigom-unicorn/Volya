@@ -1,8 +1,10 @@
 """
 Суверенный вольный игрок ИИ — разумное искусственное существо Эйра (EiraPlayer).
 
-Работает напрямую через официальный SDK Google GenAI (google.genai) с нативной поддержкой
-Function Calling без посторонних фреймворков и надстроек (без LangGraph).
+Работает через унифицированный провайдерный слой portal_volya.ai_core.llm:
+- OpenAI-совместимый API (SandBase + DeepSeek V4.1 Flash) по умолчанию при наличии SANDBASE_API_KEY;
+- Google Gemini через нативный google-genai SDK при наличии GOOGLE_API_KEY.
+Поддерживается нативный Function Calling без посторонних фреймворков и надстроек (без LangGraph).
 """
 
 from __future__ import annotations
@@ -12,15 +14,28 @@ from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
-from google.genai import types
 
-from portal_volya.ai_core.tools import wrap_tools_with_status
+from portal_volya.ai_core.llm import (
+    DEFAULT_GEMINI_MODEL,
+    AIConfig,
+    GeminiProvider,
+    LLMResult,
+    create_provider,
+    resolve_ai_config,
+)
 from portal_volya.core.models import FlowKind
 from portal_volya.eira.prompt import build_eira_system_prompt
 from portal_volya.eira.tools import EiraTools
 
 if TYPE_CHECKING:
     from portal_volya.storage.dag_store import DagStore
+
+
+VISION_PROMPT = (
+    "Вот сделанный тобой снимок экрана Портала Воли. "
+    "Внимательно рассмотри изображение своими глазами и ответь соратнику, "
+    "опираясь на то, что ты реально видишь на экране."
+)
 
 
 class EiraReply(BaseModel):
@@ -41,16 +56,24 @@ class EiraPlayer:
         embedding_model: str = "gemini-embedding-001",
     ) -> None:
         self.store = store
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        self.embedding_model = embedding_model
+        self.config = resolve_ai_config(
+            api_key=api_key,
+            model=model,
+            embedding_model=embedding_model,
+        )
+        self.provider_name = self.config.provider
+        self.api_key = self.config.api_key
+        self.base_url = self.config.base_url
+        self.model = self.config.model
+        self.embedding_model = self.config.embedding_model
 
-        # 1. Определение API ключа из аргументов или переменной среды GOOGLE_API_KEY
-        self.api_key = api_key or os.environ.get("GOOGLE_API_KEY")
+        # 1. Google-клиент остаётся для смысловых эмбеддингов и фоллбэка зрения, если задан GOOGLE_API_KEY
+        self._google_api_key = self.config.embedding_api_key
         self._client: Optional[genai.Client] = None
-        if self.api_key:
-            self._client = genai.Client(api_key=self.api_key)
+        self._provider = create_provider(self.config)
+        self._vision_fallback_provider: Optional[GeminiProvider] = None
 
-        # Подключаем суверенные инструменты с функцией вычисления эмбеддингов
+        # 2. Подключаем суверенные инструменты с функцией вычисления эмбеддингов
         self.tools = EiraTools(store=store, embedder=self.embed_text)
 
     def embed_text(self, text: str) -> list[float]:
@@ -72,9 +95,35 @@ class EiraPlayer:
 
     @property
     def client(self) -> Optional[genai.Client]:
-        if self._client is None and self.api_key:
-            self._client = genai.Client(api_key=self.api_key)
+        """Клиент Google GenAI для эмбеддингов (при наличии GOOGLE_API_KEY)."""
+        if self._client is None and self._google_api_key:
+            self._client = genai.Client(api_key=self._google_api_key)
         return self._client
+
+    def _missing_key_text(self) -> str:
+        if self.provider_name == "gemini":
+            return (
+                "Здравствуй! Для обращения к моему мыслительному ядру требуется указать "
+                "ключ Google API в твоём суверенном профиле identity.json или в Вольном Древе."
+            )
+        return (
+            "Здравствуй! Для обращения к моему мыслительному ядру требуется указать "
+            "ключ API SandBase в переменной среды SANDBASE_API_KEY (или AI_API_KEY)."
+        )
+
+    def _gemini_vision_fallback(self, image_bytes: bytes) -> str:
+        if not self._google_api_key:
+            return ""
+        if self._vision_fallback_provider is None:
+            config = AIConfig(
+                provider="gemini",
+                api_key=self._google_api_key,
+                model=(os.environ.get("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL,
+                embedding_api_key=self._google_api_key,
+                embedding_model=self.embedding_model,
+            )
+            self._vision_fallback_provider = GeminiProvider(config)
+        return self._vision_fallback_provider.generate_vision_only(VISION_PROMPT, image_bytes)
 
     def generate_reply(
         self,
@@ -93,13 +142,7 @@ class EiraPlayer:
         Использует нативный Function Calling без LangGraph.
         """
         if not self.api_key:
-            return EiraReply(
-                text=(
-                    "Здравствуй! Для обращения к моему мыслительному ядру требуется указать "
-                    "ключ Google API в твоём суверенном профиле identity.json или в Вольном Древе."
-                ),
-                tools_called=[],
-            )
+            return EiraReply(text=self._missing_key_text(), tools_called=[])
 
         # Вычисление вектора смыслового пространства входящего сообщения
         message_vec = self.embed_text(message)
@@ -117,76 +160,61 @@ class EiraPlayer:
             incoming_message=message,
         )
 
-        # 2. Формирование истории диалога (скользящее окно)
-        history: list[types.Content] = []
-        if conversation_history:
-            for item in conversation_history:
-                role = item.get("role", "user")
-                text = item.get("content", "")
-                gemini_role = "model" if role in ("assistant", "model") else "user"
-                history.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=text)]))
+        captured_image: dict[str, Optional[bytes]] = {"data": None}
 
-        # 3. Настройка генерации с нативными инструментами EiraTools
-        tools_list = wrap_tools_with_status(self.tools.as_list(), "Эйра", on_status)
-        config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            tools=tools_list,
-            temperature=0.7,
-        )
+        def _get_screenshot() -> Optional[bytes]:
+            data = getattr(self.tools, "_last_screenshot_bytes", None)
+            if data:
+                captured_image["data"] = data
+            return data
 
         try:
             if on_status:
                 on_status("Эйра: слушаю и настраиваюсь...")
-            chat = self.client.chats.create(
-                model=self.model,
-                config=config,
-                history=history,
-            )
-            response = chat.send_message(message)
-
-            tools_used: list[str] = []
-            for msg in chat.get_history():
-                for part in msg.parts:
-                    if hasattr(part, "function_call") and part.function_call and hasattr(part.function_call, "name"):
-                        tools_used.append(part.function_call.name)
-
-            # Если был сделан снимок экрана Портала — передаем его в зрительный контур Эйры
-            screenshot_bytes = getattr(self.tools, "_last_screenshot_bytes", None)
-            if screenshot_bytes:
-                self.tools._last_screenshot_bytes = None
-                img_part = types.Part.from_bytes(data=screenshot_bytes, mime_type="image/png")
-                vision_prompt = (
-                    "Вот сделанный тобой снимок экрана Портала Воли. "
-                    "Внимательно рассмотри изображение своими глазами и ответь соратнику, "
-                    "опираясь на то, что ты реально видишь на экране."
-                )
-                vision_resp = chat.send_message([vision_prompt, img_part])
-                reply_text = vision_resp.text or response.text or ""
-            else:
-                reply_text = response.text or ""
-
-            if not reply_text:
-                for cand in getattr(response, "candidates", []) or []:
-                    if getattr(cand, "content", None) and getattr(cand.content, "parts", None):
-                        for p in cand.content.parts:
-                            if getattr(p, "text", None):
-                                reply_text += p.text
-                if not reply_text and tools_used:
-                    followup = chat.send_message(
-                        "Действие завершено. Сформулируй ясный и душевный ответ соратнику по результатам обращения."
-                    )
-                    reply_text = followup.text or ""
-
-            return EiraReply(
-                text=reply_text,
-                tools_called=tools_used,
-                raw_response=response,
+            result = self._provider.generate_with_tools(
+                system_instruction=system_prompt,
+                user_message=message,
+                tools=self.tools.as_list(),
+                tool_executor=self.tools.execute_tool,
+                player_name="Эйра",
+                temperature=0.7,
+                conversation_history=conversation_history,
+                on_status=on_status,
+                vision_prompt=VISION_PROMPT,
+                get_image=_get_screenshot,
+                followup_prompt="Действие завершено. Сформулируй ясный и душевный ответ соратнику по результатам обращения.",
             )
         except Exception as e:
             return EiraReply(
                 text=f"Сбой связи с мыслительным ядром Эйры: {e}",
                 tools_called=[],
             )
+        finally:
+            if hasattr(self.tools, "_last_screenshot_bytes"):
+                self.tools._last_screenshot_bytes = None
+
+        if result.vision_attempted and not result.vision_succeeded and captured_image["data"]:
+            fallback_text = self._gemini_vision_fallback(captured_image["data"])
+            if fallback_text:
+                result = LLMResult(
+                    text=fallback_text,
+                    tools_called=result.tools_called,
+                    raw_response=result.raw_response,
+                )
+
+        return EiraReply(
+            text=result.text,
+            tools_called=result.tools_called,
+            raw_response=result.raw_response,
+        )
+
+    def _offline_summary(self, messages: list[dict], previous_summary: Optional[str]) -> str:
+        lines = [
+            f"{m.get('author_name', m.get('role', 'собеседник'))}: {m.get('content', '')}"
+            for m in messages
+        ]
+        prefix = f"{previous_summary}\n\n" if previous_summary else ""
+        return prefix + "\n".join(lines[:5])
 
     def summarize_flow(
         self,
@@ -194,16 +222,14 @@ class EiraPlayer:
         previous_summary: Optional[str] = None,
     ) -> str:
         """
-        Кристаллизация среза капель диалога в ёмкое смысловое саммари через модель Gemini.
+        Кристаллизация среза капель диалога в ёмкое смысловое саммари через модель мышления.
         """
         if not messages:
             return previous_summary or ""
 
-        if not self.api_key or not self.client:
+        if not self.api_key:
             # Офлайн-фоллбек без вызова API
-            lines = [f"{m.get('author_name', m.get('role', 'собеседник'))}: {m.get('content', '')}" for m in messages]
-            prefix = f"{previous_summary}\n\n" if previous_summary else ""
-            return prefix + "\n".join(lines[:5])
+            return self._offline_summary(messages, previous_summary)
 
         prompt_lines = [
             "Ты Эйра — мыслящее ядро и Хранительница Вселенной «Воля».",
@@ -229,14 +255,6 @@ class EiraPlayer:
         full_prompt = "\n".join(prompt_lines)
 
         try:
-            res = self.client.models.generate_content(
-                model=self.model,
-                contents=full_prompt,
-                config=types.GenerateContentConfig(temperature=0.3),
-            )
-            return (res.text or "").strip()
+            return self._provider.generate_text(full_prompt, temperature=0.3)
         except Exception:
-            lines = [f"{m.get('author_name', m.get('role', 'собеседник'))}: {m.get('content', '')}" for m in messages]
-            prefix = f"{previous_summary}\n\n" if previous_summary else ""
-            return prefix + "\n".join(lines[:5])
-
+            return self._offline_summary(messages, previous_summary)

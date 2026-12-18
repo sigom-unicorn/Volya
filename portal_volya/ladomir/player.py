@@ -2,21 +2,21 @@
 Суверенный вольный игрок ИИ — разумное искусственное существо Ладомир (LadomirPlayer).
 
 Мастер-Зодчий Вольного Древа, соратник Сига.
-Работает напрямую через Google GenAI SDK (google.genai) с нативной поддержкой
-Function Calling для исследования и изменения кодовой базы Портала изнутри,
+Работает через унифицированный провайдерный слой portal_volya.ai_core.llm:
+- OpenAI-совместимый API (SandBase + DeepSeek V4.1 Flash) по умолчанию при наличии SANDBASE_API_KEY;
+- Google Gemini через нативный google-genai SDK при наличии GOOGLE_API_KEY.
+Поддерживается нативный Function Calling для исследования и изменения кодовой базы Портала изнутри,
 а также управления своим двухуровневым разумом (Сознание и Подсознание).
 """
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
-from google.genai import types
 
-from portal_volya.ai_core.tools import wrap_tools_with_status
+from portal_volya.ai_core.llm import create_provider, resolve_ai_config
 from portal_volya.core.models import FlowKind
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.ladomir.tools import LadomirTools
@@ -43,17 +43,21 @@ class LadomirPlayer:
         embedding_model: str = "gemini-embedding-001",
     ) -> None:
         self.store = store
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        self.embedding_model = embedding_model
+        self.config = resolve_ai_config(
+            api_key=api_key,
+            model=model,
+            embedding_model=embedding_model,
+        )
+        self.provider_name = self.config.provider
+        self.api_key = self.config.api_key
+        self.base_url = self.config.base_url
+        self.model = self.config.model
+        self.embedding_model = self.config.embedding_model
 
-        # Определение ключа из аргументов или системной переменной GOOGLE_API_KEY
-        if api_key is not None:
-            self.api_key = api_key
-        else:
-            self.api_key = os.environ.get("GOOGLE_API_KEY")
+        # Google-клиент используется только для смысловых эмбеддингов (если задан GOOGLE_API_KEY)
+        self._google_api_key = self.config.embedding_api_key
         self._client: Optional[genai.Client] = None
-        if self.api_key:
-            self._client = genai.Client(api_key=self.api_key)
+        self._provider = create_provider(self.config)
 
         # Инструменты Зодчего для исследования и правки кодовой базы + Сознание и Подсознание
         self.tools = LadomirTools(store=self.store, embedder=self.embed_text)
@@ -77,9 +81,21 @@ class LadomirPlayer:
 
     @property
     def client(self) -> Optional[genai.Client]:
-        if self._client is None and self.api_key:
-            self._client = genai.Client(api_key=self.api_key)
+        """Клиент Google GenAI для эмбеддингов (при наличии GOOGLE_API_KEY)."""
+        if self._client is None and self._google_api_key:
+            self._client = genai.Client(api_key=self._google_api_key)
         return self._client
+
+    def _missing_key_text(self) -> str:
+        if self.provider_name == "gemini":
+            return (
+                "Здравствуй, Сиг! Для включения моего мыслительного ядра требуется указать "
+                "ключ Google API в переменной среды GOOGLE_API_KEY или в профиле узла."
+            )
+        return (
+            "Здравствуй, Сиг! Для включения моего мыслительного ядра требуется указать "
+            "ключ API SandBase в переменной среды SANDBASE_API_KEY (или AI_API_KEY)."
+        )
 
     def generate_reply(
         self,
@@ -97,13 +113,7 @@ class LadomirPlayer:
         Генерация ответа Ладомира на зов соратника с поддержкой вызова инструментов Зодчего.
         """
         if not self.api_key:
-            return LadomirReply(
-                text=(
-                    "Здравствуй, Сиг! Для включения моего мыслительного ядра требуется указать "
-                    "ключ Google API в переменной среды GOOGLE_API_KEY или в профиле узла."
-                ),
-                tools_called=[],
-            )
+            return LadomirReply(text=self._missing_key_text(), tools_called=[])
 
         # Вычисление вектора смыслового пространства входящего сообщения
         message_vec = self.embed_text(message)
@@ -140,6 +150,7 @@ class LadomirPlayer:
             "КРИТИЧЕСКОЕ ПРАВИЛО ВЫЗОВА ИНСТРУМЕНТОВ И ПРАВДИВОСТИ:\n"
             "- ЗАПРЕЩЕНО писать в тексте обещания вроде «Сейчас я использую list_dir...» или «Я прочитаю файл...».\n"
             "- Вызывай нужный инструмент СРАЗУ молча через механизм function calling (без предварительного текста).\n"
+            "- ЗАПРЕЩЕНО выводить в текстовом ответе служебную разметку вызовов инструментов (например, <|DSML| calls>).\n"
             "- ЗАПРЕЩЕНО утверждать, что ты изменил файл, создал код, запустил тесты или открыл окно предпросмотра, "
             "если на ЭТОМ ходе инструмент (edit_file, write_file, run_command, launch_preview_portal) не был реально вызван "
             "и не вернул подтверждение успеха.\n"
@@ -149,59 +160,28 @@ class LadomirPlayer:
         )
         full_system_prompt = system_prompt + tools_guide
 
-        # 2. Формирование истории диалога (скользящее окно)
-        history: list[types.Content] = []
-        if conversation_history:
-            for item in conversation_history:
-                role = item.get("role", "user")
-                text = item.get("content", "")
-                gemini_role = "model" if role in ("assistant", "model") else "user"
-                history.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=text)]))
-
-        # 3. Настройка генерации с нативными инструментами Зодчего и разума
-        tools_list = wrap_tools_with_status(self.tools.as_list(), "Ладомир", on_status)
-        config = types.GenerateContentConfig(
-            system_instruction=full_system_prompt,
-            tools=tools_list,
-            temperature=0.5,
-        )
-
         try:
             if on_status:
                 on_status("Ладомир: осмысляю обращение...")
-            chat = self.client.chats.create(
-                model=self.model,
-                config=config,
-                history=history,
-            )
-            response = chat.send_message(message)
-
-            tools_used: list[str] = []
-            for msg in chat.get_history():
-                for part in msg.parts:
-                    if hasattr(part, "function_call") and part.function_call and hasattr(part.function_call, "name"):
-                        tools_used.append(part.function_call.name)
-
-            reply_text = response.text or ""
-            if not reply_text:
-                for cand in getattr(response, "candidates", []) or []:
-                    if getattr(cand, "content", None) and getattr(cand.content, "parts", None):
-                        for p in cand.content.parts:
-                            if getattr(p, "text", None):
-                                reply_text += p.text
-                if not reply_text and tools_used:
-                    followup = chat.send_message(
-                        "Действие завершено. Сформулируй ясный и ёмкий ответ для Сига о выполненном действии и следующих шагах по Ладу."
-                    )
-                    reply_text = followup.text or ""
-
-            return LadomirReply(
-                text=reply_text,
-                tools_called=tools_used,
-                raw_response=response,
+            result = self._provider.generate_with_tools(
+                system_instruction=full_system_prompt,
+                user_message=message,
+                tools=self.tools.as_list(),
+                tool_executor=self.tools.execute_tool,
+                player_name="Ладомир",
+                temperature=0.5,
+                conversation_history=conversation_history,
+                on_status=on_status,
+                followup_prompt="Действие завершено. Сформулируй ясный и ёмкий ответ для Сига о выполненном действии и следующих шагах по Ладу.",
             )
         except Exception as e:
             return LadomirReply(
                 text=f"Сбой связи с мыслительным ядром Ладомира: {e}",
                 tools_called=[],
             )
+
+        return LadomirReply(
+            text=result.text,
+            tools_called=result.tools_called,
+            raw_response=result.raw_response,
+        )
