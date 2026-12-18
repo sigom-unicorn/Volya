@@ -8,8 +8,11 @@
 """
 
 import gc
+from pathlib import Path
 import tempfile
 from unittest.mock import patch
+
+from portal_volya.ai_core.drop_log import read_ai_drop_log
 
 from portal_volya.core.crypto import derive_conversation_key, encrypt_drop_content, hash_canonical
 from portal_volya.core.genesis import EIRA_SEED, LADOMIR_SEED, derive_genesis_keypair
@@ -254,6 +257,190 @@ def test_triad_flow_routing_and_exchange_limits():
         # 4. Канонические константы ограничений диалога
         assert MAX_AI_DROPS_PER_SIDE == 20
         assert MAX_AI_TOTAL_DROPS == 40
+
+        node.close()
+        del node
+        gc.collect()
+
+
+def test_ladomir_drop_saves_ai_execution_log():
+    """Журнал действий Ладомира сохраняется в ai_drop_log/<id капли>.log и связан с каплей."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        lad_pk = node.triad.ladomir_pk
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            kind=FlowKind.CONVERSATION,
+            title="Зодчество с Ладомиром",
+            participants=[lad_pk],
+        )
+
+        interrupted_text = (
+            "⏳ Связь с мыслительным ядром Ладомир прервалась по таймауту (таймаут 300 с).\n\n"
+            "До обрыва я успел выполнить:\n"
+            "1. list_dir — параметры: {\"directory\": \"portal_volya\"}; успешно за 0.12 с"
+        )
+        lad_reply = LadomirReply(
+            text=interrupted_text,
+            tools_called=["list_dir"],
+            timed_out=True,
+            error="Request timed out.",
+            provider="openai",
+            model="deepseek/deepseek-v4.1-flash:free",
+            started_at="2026-12-18T10:00:00+00:00",
+            finished_at="2026-12-18T10:05:00+00:00",
+            duration_sec=300.25,
+            llm_calls=[
+                {
+                    "stage": "chat",
+                    "round": 1,
+                    "timestamp": "2026-12-18T10:00:01+00:00",
+                    "duration_sec": 4.2,
+                    "status": "ok",
+                    "prompt_tokens": 250,
+                    "completion_tokens": 20,
+                    "total_tokens": 270,
+                    "finish_reason": "tool_calls",
+                    "error": None,
+                },
+                {
+                    "stage": "chat",
+                    "round": 2,
+                    "timestamp": "2026-12-18T10:00:06+00:00",
+                    "duration_sec": 295.8,
+                    "status": "timeout",
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "finish_reason": "",
+                    "error": "Request timed out.",
+                },
+            ],
+            tool_events=[
+                {
+                    "round": 1,
+                    "name": "list_dir",
+                    "arguments": {"directory": "portal_volya"},
+                    "arguments_raw": '{"directory": "portal_volya"}',
+                    "duration_sec": 0.12,
+                    "status": "ok",
+                    "result_preview": "ai_core\nladomir\nui_desktop",
+                    "result_chars": 28,
+                    "calls_tokens": "Токены раунда #1: prompt=250, completion=20, total=270",
+                }
+            ],
+        )
+
+        with patch.object(node.ladomir, "generate_reply", return_value=lad_reply):
+            res = node.post_flow_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                content="@лад, проверь структуру портала",
+            )
+
+        lad_drop = res.first_reply
+        assert lad_drop is not None
+        assert lad_drop.author_name == "Ладомир"
+        assert lad_drop.details.get("ai_drop_log") is True
+        assert lad_drop.details.get("tools_called") == ["list_dir"]
+
+        log_path = Path(tmp_dir) / "ai_drop_log" / f"{lad_drop.id}.log"
+        assert log_path.is_file()
+        log_text = read_ai_drop_log(tmp_dir, lad_drop.id)
+        assert log_text is not None
+        assert f"ID капли: {lad_drop.id}" in log_text
+        assert "Провайдер: openai" in log_text
+        assert "Модель: deepseek/deepseek-v4.1-flash:free" in log_text
+        assert "Статус: ТАЙМАУТ" in log_text
+        assert "Токены всего: prompt=250, completion=20, total=270" in log_text
+        assert "этап=chat" in log_text
+        assert "статус=timeout" in log_text
+        assert "list_dir" in log_text
+        assert '"directory": "portal_volya"' in log_text
+        assert "ai_core" in log_text
+        assert interrupted_text.splitlines()[0] in log_text
+
+        reloaded = node.get_accessible_drops(flow.id)
+        stored_lad = next(d for d in reloaded if d.id == lad_drop.id)
+        assert stored_lad.details.get("ai_drop_log") is True
+
+        node.close()
+        del node
+        gc.collect()
+
+
+def test_ladomir_empty_reply_still_creates_drop_and_log():
+    """Даже при пустом тексте модели капля и журнал сохраняются, чтобы работа не пропадала молча."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        lad_pk = node.triad.ladomir_pk
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            kind=FlowKind.CONVERSATION,
+            title="Зодчество с Ладомиром",
+            participants=[lad_pk],
+        )
+
+        lad_reply = LadomirReply(
+            text="",
+            tools_called=["edit_file"],
+            provider="openai",
+            model="deepseek/deepseek-v4.1-flash:free",
+            started_at="2026-12-18T10:00:00+00:00",
+            finished_at="2026-12-18T10:01:00+00:00",
+            duration_sec=60.0,
+            llm_calls=[
+                {
+                    "stage": "chat",
+                    "round": 1,
+                    "timestamp": "2026-12-18T10:00:01+00:00",
+                    "duration_sec": 4.2,
+                    "status": "ok",
+                    "prompt_tokens": 250,
+                    "completion_tokens": 20,
+                    "total_tokens": 270,
+                    "finish_reason": "tool_calls",
+                    "error": None,
+                },
+            ],
+            tool_events=[
+                {
+                    "round": 1,
+                    "name": "edit_file",
+                    "arguments": {
+                        "path": "portal_volya/ui_desktop/quest_tree.py",
+                        "target": "old",
+                        "replacement": "new",
+                    },
+                    "arguments_raw": "{}",
+                    "duration_sec": 0.05,
+                    "status": "ok",
+                    "result_preview": "Файл portal_volya/ui_desktop/quest_tree.py успешно обновлён.",
+                    "result_chars": 60,
+                }
+            ],
+        )
+
+        with patch.object(node.ladomir, "generate_reply", return_value=lad_reply):
+            res = node.post_flow_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                content="@лад, внеси правку",
+            )
+
+        lad_drop = res.first_reply
+        assert lad_drop is not None
+        assert lad_drop.author_name == "Ладомир"
+        assert "не вернуло итоговый текст ответа" in lad_drop.content
+        assert "edit_file" in lad_drop.content
+        assert lad_drop.details.get("ai_drop_log") is True
+
+        log_text = read_ai_drop_log(tmp_dir, lad_drop.id)
+        assert log_text is not None
+        assert "Статус: ЗАВЕРШЕНО" in log_text
+        assert "edit_file" in log_text
+        assert "quest_tree.py" in log_text
+        assert "подробный журнал" in log_text.lower()
 
         node.close()
         del node

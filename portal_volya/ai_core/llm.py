@@ -16,11 +16,13 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 import html
 import inspect
 import json
 import os
 import re
+import time
 import types as pytypes
 import typing
 from dataclasses import dataclass, field
@@ -29,12 +31,15 @@ from typing import Any, Callable, Dict, List, Optional
 from google import genai
 from google.genai import types
 
+from portal_volya.ai_core.drop_log import format_empty_final_reply, format_interrupted_reply
 from portal_volya.ai_core.tools import TOOL_STATUS_LABELS, wrap_tools_with_status
 
 
 DEFAULT_SANDBASE_BASE_URL = "https://api.sandbase.ai/v1"
 DEFAULT_SANDBASE_MODEL = "deepseek/deepseek-v4.1-flash:free"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_REQUEST_TIMEOUT = 300.0
+DEFAULT_MAX_RETRIES = 1
 
 MAX_TOOL_ROUNDS = 12
 
@@ -127,6 +132,8 @@ class AIConfig:
     extra_body: Optional[Dict[str, Any]] = None
     embedding_api_key: str = ""
     embedding_model: str = "gemini-embedding-001"
+    request_timeout: float = DEFAULT_REQUEST_TIMEOUT
+    max_retries: int = DEFAULT_MAX_RETRIES
 
 
 @dataclass
@@ -137,6 +144,49 @@ class LLMResult:
     raw_response: Any = None
     vision_attempted: bool = False
     vision_succeeded: bool = True
+    timed_out: bool = False
+    error: Optional[str] = None
+    tool_events: List[Dict[str, Any]] = field(default_factory=list)
+    llm_calls: List[Dict[str, Any]] = field(default_factory=list)
+    started_at: str = ""
+    finished_at: str = ""
+    duration_sec: float = 0.0
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_float_env(name: str, default: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _parse_int_env(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    if "timeout" in name:
+        return True
+    text = str(exc).lower()
+    return any(token in text for token in ("timed out", "timeout", "время генерации истекло"))
 
 
 def _parse_extra_body(raw: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -174,6 +224,8 @@ def resolve_ai_config(
         provider = "gemini"
 
     extra_body = _parse_extra_body(os.environ.get("AI_EXTRA_BODY"))
+    request_timeout = _parse_float_env("AI_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
+    max_retries = _parse_int_env("AI_MAX_RETRIES", DEFAULT_MAX_RETRIES)
 
     if provider == "openai":
         resolved_key = api_key if api_key is not None else (generic_key or sandbase_key)
@@ -192,6 +244,8 @@ def resolve_ai_config(
         extra_body=extra_body,
         embedding_api_key=google_key,
         embedding_model=embedding_model,
+        request_timeout=request_timeout,
+        max_retries=max_retries,
     )
 
 
@@ -478,8 +532,8 @@ class OpenAICompatProvider(BaseLLMProvider):
             self._client = OpenAI(
                 api_key=self.config.api_key,
                 base_url=self.config.base_url,
-                timeout=120.0,
-                max_retries=3,
+                timeout=self.config.request_timeout,
+                max_retries=self.config.max_retries,
             )
         return self._client
 
@@ -538,6 +592,66 @@ class OpenAICompatProvider(BaseLLMProvider):
         return _content_to_text(getattr(message, "content", None))
 
     @staticmethod
+    def _extract_usage_info(response: Any) -> tuple[int, int, int]:
+        usage = getattr(response, "usage", None) if response is not None else None
+        if usage is None:
+            return 0, 0, 0
+
+        def _field(name: str) -> int:
+            if isinstance(usage, dict):
+                value = usage.get(name)
+            else:
+                value = getattr(usage, name, 0)
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        prompt_tokens = _field("prompt_tokens")
+        completion_tokens = _field("completion_tokens")
+        total_tokens = _field("total_tokens") or (prompt_tokens + completion_tokens)
+        return prompt_tokens, completion_tokens, total_tokens
+
+    @staticmethod
+    def _extract_finish_reason(response: Any) -> str:
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            return ""
+        return str(getattr(choices[0], "finish_reason", "") or "")
+
+    @classmethod
+    def _make_call_record(
+        cls,
+        *,
+        stage: str,
+        round_num: int,
+        timestamp: str,
+        duration: float,
+        response: Any = None,
+        status: str = "ok",
+        error: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        prompt_tokens, completion_tokens, total_tokens = cls._extract_usage_info(response)
+        return {
+            "stage": stage,
+            "round": round_num,
+            "timestamp": timestamp,
+            "duration_sec": duration,
+            "status": status,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "finish_reason": cls._extract_finish_reason(response) if response is not None else "",
+            "error": error,
+        }
+
+    @staticmethod
+    def _preview_text(text: str, limit: int = 2000) -> str:
+        if len(text) <= limit:
+            return text
+        return text[: max(0, limit - 1)] + "…"
+
+    @staticmethod
     def _execute_tool_call(
         name: str,
         arguments: str,
@@ -545,7 +659,9 @@ class OpenAICompatProvider(BaseLLMProvider):
         player_name: str,
         on_status: Optional[Callable[[str], None]],
         tools_called: List[str],
-    ) -> str:
+        *,
+        round_num: int = 0,
+    ) -> tuple[str, Dict[str, Any]]:
         tools_called.append(name)
         if on_status:
             label = TOOL_STATUS_LABELS.get(name, f"вызываю {name}")
@@ -553,16 +669,48 @@ class OpenAICompatProvider(BaseLLMProvider):
                 on_status(f"{player_name}: {label} ({name})...")
             except Exception:
                 pass
+
+        started_at = _now_iso()
+        started_perf = time.perf_counter()
+        parsed: Any = None
+        status = "ok"
+        error_text: Optional[str] = None
+
         try:
             parsed = json.loads(arguments) if arguments else {}
         except Exception:
-            return f"Ошибка: некорректный JSON аргументов инструмента «{name}»."
-        if not isinstance(parsed, dict):
-            return f"Ошибка: аргументы инструмента «{name}» должны быть JSON-объектом."
-        try:
-            return str(tool_executor(name, parsed))
-        except Exception as exc:
-            return f"Ошибка выполнения инструмента {name}: {exc}"
+            result_text = f"Ошибка: некорректный JSON аргументов инструмента «{name}»."
+            status = "error"
+            error_text = "некорректный JSON аргументов"
+        else:
+            if not isinstance(parsed, dict):
+                result_text = f"Ошибка: аргументы инструмента «{name}» должны быть JSON-объектом."
+                status = "error"
+                error_text = "аргументы не являются JSON-объектом"
+            else:
+                try:
+                    result_text = str(tool_executor(name, parsed))
+                    if result_text.lstrip().startswith("Ошибка"):
+                        status = "error"
+                except Exception as exc:
+                    result_text = f"Ошибка выполнения инструмента {name}: {exc}"
+                    status = "exception"
+                    error_text = str(exc)
+
+        duration = time.perf_counter() - started_perf
+        event = {
+            "round": round_num,
+            "name": name,
+            "arguments": parsed if isinstance(parsed, dict) else None,
+            "arguments_raw": arguments,
+            "started_at": started_at,
+            "duration_sec": duration,
+            "status": status,
+            "result_preview": OpenAICompatProvider._preview_text(result_text),
+            "result_chars": len(result_text),
+            "error": error_text,
+        }
+        return result_text, event
 
     def generate_with_tools(
         self,
@@ -579,17 +727,49 @@ class OpenAICompatProvider(BaseLLMProvider):
         get_image: Optional[Callable[[], Optional[bytes]]] = None,
         followup_prompt: Optional[str] = None,
     ) -> LLMResult:
+        started_at = _now_iso()
+        started_perf = time.perf_counter()
         messages = self._build_messages(system_instruction, conversation_history, user_message)
         tool_schemas = [callable_to_openai_tool(fn) for fn in tools] if tools else []
         tools_called: List[str] = []
+        tool_events: List[Dict[str, Any]] = []
+        llm_calls: List[Dict[str, Any]] = []
         raw_response: Any = None
         final_text = ""
         saw_malformed_dsml = False
+        timed_out = False
+        error_message: Optional[str] = None
 
         rounds = 0
         while rounds < MAX_TOOL_ROUNDS:
             rounds += 1
-            response = self._create_completion(messages, tool_schemas or None, temperature)
+            call_timestamp = _now_iso()
+            call_started = time.perf_counter()
+            try:
+                response = self._create_completion(messages, tool_schemas or None, temperature)
+            except Exception as exc:
+                call_duration = time.perf_counter() - call_started
+                timed_out = is_timeout_error(exc)
+                error_message = str(exc) or type(exc).__name__
+                llm_calls.append(self._make_call_record(
+                    stage="chat",
+                    round_num=rounds,
+                    timestamp=call_timestamp,
+                    duration=call_duration,
+                    status="timeout" if timed_out else "error",
+                    error=error_message,
+                ))
+                break
+
+            call_duration = time.perf_counter() - call_started
+            call_record = self._make_call_record(
+                stage="chat",
+                round_num=rounds,
+                timestamp=call_timestamp,
+                duration=call_duration,
+                response=response,
+            )
+            llm_calls.append(call_record)
             raw_response = response
             choices = getattr(response, "choices", None) or []
             if not choices:
@@ -641,26 +821,63 @@ class OpenAICompatProvider(BaseLLMProvider):
                     for call in normalized_calls
                 ],
             })
+            round_tokens_note = (
+                f"Токены раунда #{rounds}: prompt={call_record['prompt_tokens']}, "
+                f"completion={call_record['completion_tokens']}, "
+                f"total={call_record['total_tokens']}"
+            )
             for call in normalized_calls:
-                result_text = self._execute_tool_call(
-                    call["name"], call["arguments"], tool_executor, player_name, on_status, tools_called
+                result_text, event = self._execute_tool_call(
+                    call["name"],
+                    call["arguments"],
+                    tool_executor,
+                    player_name,
+                    on_status,
+                    tools_called,
+                    round_num=rounds,
                 )
+                event["calls_tokens"] = round_tokens_note
+                tool_events.append(event)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
                     "content": result_text,
                 })
 
-        if not final_text and (tools_called or saw_malformed_dsml) and followup_prompt:
+        if not final_text and not error_message and (tools_called or saw_malformed_dsml) and followup_prompt:
             followup_text = followup_prompt
             if saw_malformed_dsml and not tools_called:
                 followup_text = (
                     "Ответь соратнику обычным текстом, без служебной разметки вызовов инструментов."
                 )
             messages.append({"role": "user", "content": followup_text})
-            response = self._create_completion(messages, None, temperature)
-            raw_response = response
-            final_text = self._extract_choice_text(response)
+            call_timestamp = _now_iso()
+            call_started = time.perf_counter()
+            try:
+                response = self._create_completion(messages, None, temperature)
+            except Exception as exc:
+                call_duration = time.perf_counter() - call_started
+                timed_out = is_timeout_error(exc)
+                error_message = str(exc) or type(exc).__name__
+                llm_calls.append(self._make_call_record(
+                    stage="followup",
+                    round_num=rounds,
+                    timestamp=call_timestamp,
+                    duration=call_duration,
+                    status="timeout" if timed_out else "error",
+                    error=error_message,
+                ))
+            else:
+                call_duration = time.perf_counter() - call_started
+                llm_calls.append(self._make_call_record(
+                    stage="followup",
+                    round_num=rounds,
+                    timestamp=call_timestamp,
+                    duration=call_duration,
+                    response=response,
+                ))
+                raw_response = response
+                final_text = self._extract_choice_text(response)
 
         vision_attempted = False
         vision_succeeded = True
@@ -679,14 +896,45 @@ class OpenAICompatProvider(BaseLLMProvider):
                         {"type": "image_url", "image_url": {"url": data_url}},
                     ],
                 })
-                vision_response = self._create_completion(vision_messages, None, temperature)
-                vision_text = self._extract_choice_text(vision_response)
-                if vision_text:
-                    final_text = vision_text
-                    raw_response = vision_response
-                else:
+                call_timestamp = _now_iso()
+                call_started = time.perf_counter()
+                try:
+                    vision_response = self._create_completion(vision_messages, None, temperature)
+                except Exception as vision_exc:
+                    call_duration = time.perf_counter() - call_started
+                    llm_calls.append(self._make_call_record(
+                        stage="vision",
+                        round_num=rounds,
+                        timestamp=call_timestamp,
+                        duration=call_duration,
+                        status="timeout" if is_timeout_error(vision_exc) else "error",
+                        error=str(vision_exc) or type(vision_exc).__name__,
+                    ))
                     vision_succeeded = False
-            except Exception:
+                else:
+                    call_duration = time.perf_counter() - call_started
+                    llm_calls.append(self._make_call_record(
+                        stage="vision",
+                        round_num=rounds,
+                        timestamp=call_timestamp,
+                        duration=call_duration,
+                        response=vision_response,
+                    ))
+                    vision_text = self._extract_choice_text(vision_response)
+                    if vision_text:
+                        final_text = vision_text
+                        raw_response = vision_response
+                    else:
+                        vision_succeeded = False
+            except Exception as vision_exc:
+                llm_calls.append(self._make_call_record(
+                    stage="vision",
+                    round_num=rounds,
+                    timestamp=_now_iso(),
+                    duration=0.0,
+                    status="timeout" if is_timeout_error(vision_exc) else "error",
+                    error=str(vision_exc) or type(vision_exc).__name__,
+                ))
                 vision_succeeded = False
             if not vision_succeeded and not final_text:
                 final_text = (
@@ -694,12 +942,35 @@ class OpenAICompatProvider(BaseLLMProvider):
                     "но модель не смогла его проанализировать."
                 )
 
+        if error_message and not final_text:
+            final_text = format_interrupted_reply(
+                player_name,
+                timed_out=timed_out,
+                error=error_message,
+                tool_events=tool_events,
+                timeout_sec=self.config.request_timeout,
+            )
+        elif not final_text:
+            final_text = format_empty_final_reply(
+                player_name,
+                tool_events=tool_events,
+            )
+
+        finished_at = _now_iso()
+        duration_sec = time.perf_counter() - started_perf
         return LLMResult(
             text=final_text,
             tools_called=tools_called,
             raw_response=raw_response,
             vision_attempted=vision_attempted,
             vision_succeeded=vision_succeeded,
+            timed_out=timed_out,
+            error=error_message,
+            tool_events=tool_events,
+            llm_calls=llm_calls,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_sec=duration_sec,
         )
 
     def generate_text(self, prompt: str, temperature: float = 0.3) -> str:

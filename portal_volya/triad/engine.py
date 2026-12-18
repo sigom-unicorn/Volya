@@ -21,6 +21,7 @@ from enum import Enum
 import re
 from typing import TYPE_CHECKING, Callable, List, Optional, Set, Tuple
 
+from portal_volya.ai_core.drop_log import build_ai_drop_log, format_empty_final_reply, write_ai_drop_log
 from portal_volya.core.crypto import (
     derive_conversation_key,
     derive_dialogue_key,
@@ -499,9 +500,11 @@ class TriadEngine:
         reply_obj = self.node.ladomir.generate_reply(**reply_kwargs)
         reply_text = reply_obj.text
         tools_called = reply_obj.tools_called
-
         if not reply_text:
-            return None
+            reply_text = format_empty_final_reply(
+                "Ладомир",
+                tool_events=list(getattr(reply_obj, "tool_events", []) or []),
+            )
 
         # Шифрование капли в соответствии с формой потока
         if flow_kind == FlowKind.DIALOGUE:
@@ -525,7 +528,7 @@ class TriadEngine:
             "author_name": "Ладомир",
             "recipients": participants or [self.node.identity.pubkey],
             "content": encrypted_reply,
-            "details": {"tools_called": tools_called},
+            "details": {"tools_called": tools_called, "ai_drop_log": True},
             "media_hash": None,
             "parent_drop_id": parent_drop.id,
             "created_at": now_reply,
@@ -543,7 +546,7 @@ class TriadEngine:
             author_name="Ладомир",
             recipients=participants or [self.node.identity.pubkey],
             content=encrypted_reply,
-            details={"tools_called": tools_called},
+            details={"tools_called": tools_called, "ai_drop_log": True},
             media_hash=None,
             parent_drop_id=parent_drop.id,
             created_at=now_reply,
@@ -560,6 +563,30 @@ class TriadEngine:
             signature=sig,
         )
         self.node.dag_store.put_node(dag_node)
+
+        try:
+            log_text = build_ai_drop_log(
+                drop_id=d_id,
+                author_name="Ладомир",
+                provider=str(getattr(reply_obj, "provider", "") or ""),
+                model=str(getattr(reply_obj, "model", "") or ""),
+                quest_id=quest_id,
+                flow_id=flow_id,
+                parent_drop_id=parent_drop.id,
+                user_message=prompt,
+                reply_text=reply_text,
+                tools_called=list(tools_called or []),
+                tool_events=list(getattr(reply_obj, "tool_events", []) or []),
+                llm_calls=list(getattr(reply_obj, "llm_calls", []) or []),
+                started_at=str(getattr(reply_obj, "started_at", "") or now_reply),
+                finished_at=str(getattr(reply_obj, "finished_at", "") or now_reply),
+                duration_sec=float(getattr(reply_obj, "duration_sec", 0.0) or 0.0),
+                timed_out=bool(getattr(reply_obj, "timed_out", False)),
+                error=getattr(reply_obj, "error", None),
+            )
+            write_ai_drop_log(self.node.node_dir, d_id, log_text)
+        except OSError:
+            pass
 
         # Возвращаем локальную расшифрованную версию
         return encrypted_drop.model_copy(update={"content": reply_text})

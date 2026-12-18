@@ -11,12 +11,15 @@
 
 from __future__ import annotations
 
+import time
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
 
-from portal_volya.ai_core.llm import create_provider, resolve_ai_config
+from portal_volya.ai_core.drop_log import format_interrupted_reply
+from portal_volya.ai_core.llm import create_provider, is_timeout_error, resolve_ai_config
 from portal_volya.core.models import FlowKind
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.ladomir.tools import LadomirTools
@@ -30,6 +33,15 @@ class LadomirReply(BaseModel):
     text: str
     tools_called: list[str] = Field(default_factory=list)
     raw_response: Optional[Any] = None
+    llm_calls: list[dict] = Field(default_factory=list)
+    tool_events: list[dict] = Field(default_factory=list)
+    timed_out: bool = False
+    error: Optional[str] = None
+    provider: str = ""
+    model: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    duration_sec: float = 0.0
 
 
 class LadomirPlayer:
@@ -159,6 +171,8 @@ class LadomirPlayer:
             "- Пиши текстовый ответ Сигу ТОЛЬКО ПОСЛЕ получения реального результата от инструментов."
         )
         full_system_prompt = system_prompt + tools_guide
+        started_at = datetime.now(timezone.utc).isoformat()
+        started_perf = time.perf_counter()
 
         try:
             if on_status:
@@ -175,13 +189,37 @@ class LadomirPlayer:
                 followup_prompt="Действие завершено. Сформулируй ясный и ёмкий ответ для Сига о выполненном действии и следующих шагах по Ладу.",
             )
         except Exception as e:
+            duration_sec = time.perf_counter() - started_perf
+            timed_out = is_timeout_error(e)
             return LadomirReply(
-                text=f"Сбой связи с мыслительным ядром Ладомира: {e}",
+                text=format_interrupted_reply(
+                    "Ладомир",
+                    timed_out=timed_out,
+                    error=str(e),
+                    tool_events=[],
+                    timeout_sec=self.config.request_timeout,
+                ),
                 tools_called=[],
+                timed_out=timed_out,
+                error=str(e),
+                provider=self.provider_name,
+                model=self.model,
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                duration_sec=duration_sec,
             )
 
         return LadomirReply(
             text=result.text,
             tools_called=result.tools_called,
             raw_response=result.raw_response,
+            llm_calls=result.llm_calls,
+            tool_events=result.tool_events,
+            timed_out=result.timed_out,
+            error=result.error,
+            provider=self.provider_name,
+            model=self.model,
+            started_at=result.started_at or started_at,
+            finished_at=result.finished_at or datetime.now(timezone.utc).isoformat(),
+            duration_sec=result.duration_sec or (time.perf_counter() - started_perf),
         )

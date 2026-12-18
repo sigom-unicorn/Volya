@@ -32,6 +32,8 @@ AI_ENV_KEYS = (
     "SANDBASE_API_KEY",
     "GOOGLE_API_KEY",
     "GEMINI_MODEL",
+    "AI_REQUEST_TIMEOUT",
+    "AI_MAX_RETRIES",
 )
 
 
@@ -40,9 +42,24 @@ def _clear_ai_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def _make_response(content=None, tool_calls=None):
+def _make_response(
+    content=None,
+    tool_calls=None,
+    *,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    finish_reason: str = "stop",
+):
     message = SimpleNamespace(content=content, tool_calls=tool_calls or [])
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason=finish_reason)],
+        usage=usage,
+    )
 
 
 def _make_tool_call(call_id: str, name: str, arguments: dict):
@@ -59,7 +76,10 @@ class FakeCompletions:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 class FakeClient:
@@ -78,17 +98,23 @@ def test_resolve_ai_config(monkeypatch):
     assert config.api_key == "sb-test-key"
     assert config.base_url == "https://api.sandbase.ai/v1"
     assert config.model == "deepseek/deepseek-v4.1-flash:free"
+    assert config.request_timeout == 300.0
+    assert config.max_retries == 1
 
     # Переопределения через переменные среды
     monkeypatch.setenv("AI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("AI_MODEL", "custom/model")
     monkeypatch.setenv("AI_EXTRA_BODY", '{"reasoning_effort": "low"}')
+    monkeypatch.setenv("AI_REQUEST_TIMEOUT", "420")
+    monkeypatch.setenv("AI_MAX_RETRIES", "0")
 
     config_override = resolve_ai_config()
     assert config_override.provider == "openai"
     assert config_override.base_url == "https://example.invalid/v1"
     assert config_override.model == "custom/model"
     assert config_override.extra_body == {"reasoning_effort": "low"}
+    assert config_override.request_timeout == 420.0
+    assert config_override.max_retries == 0
 
     # Фоллбэк на Gemini при наличии GOOGLE_API_KEY
     _clear_ai_env(monkeypatch)
@@ -160,8 +186,11 @@ def test_openai_provider_tool_loop_with_status():
     )
     provider = OpenAICompatProvider(config)
     provider._client = FakeClient([
-        _make_response(tool_calls=[_make_tool_call("call_1", "list_dir", {"directory": "."})]),
-        _make_response(content="Готово, структура изучена."),
+        _make_response(
+            tool_calls=[_make_tool_call("call_1", "list_dir", {"directory": "."})],
+            prompt_tokens=120, completion_tokens=15, finish_reason="tool_calls",
+        ),
+        _make_response(content="Готово, структура изучена.", prompt_tokens=180, completion_tokens=12),
     ])
 
     executed = []
@@ -185,6 +214,29 @@ def test_openai_provider_tool_loop_with_status():
     assert result.tools_called == ["list_dir"]
     assert executed == [("list_dir", {"directory": "."})]
     assert statuses == ["Ладомир: изучаю структуру папки (list_dir)..."]
+    assert result.timed_out is False
+    assert result.error is None
+
+    # Метрики вызовов модели и инструментов для журнала капли
+    assert len(result.llm_calls) == 2
+    assert result.llm_calls[0]["stage"] == "chat"
+    assert result.llm_calls[0]["round"] == 1
+    assert result.llm_calls[0]["prompt_tokens"] == 120
+    assert result.llm_calls[0]["completion_tokens"] == 15
+    assert result.llm_calls[0]["total_tokens"] == 135
+    assert result.llm_calls[0]["finish_reason"] == "tool_calls"
+    assert result.llm_calls[1]["total_tokens"] == 192
+    assert result.llm_calls[1]["finish_reason"] == "stop"
+    assert len(result.tool_events) == 1
+    event = result.tool_events[0]
+    assert event["name"] == "list_dir"
+    assert event["arguments"] == {"directory": "."}
+    assert event["status"] == "ok"
+    assert event["duration_sec"] >= 0.0
+    assert "contents of ." in event["result_preview"]
+    assert event["result_chars"] == len("contents of .")
+    assert "Токены раунда #1" in event["calls_tokens"]
+    assert "prompt=120" in event["calls_tokens"]
 
     calls = provider._client.completions.calls
     assert len(calls) == 2
@@ -346,3 +398,122 @@ def test_openai_provider_executes_leaked_dsml_tool_call():
     assert second_messages[-1]["role"] == "tool"
     assert second_messages[-1]["tool_call_id"] == "dsml_1_0"
     assert "[Return code: 0]" in second_messages[-1]["content"]
+
+
+def test_openai_provider_timeout_mid_chain_reports_progress():
+    """Таймаут на середине цепочки инструментов честно сообщает, что успел сделать игрок."""
+    def list_dir(directory: str = ".") -> str:
+        """Просмотр содержимого директории.
+
+        Args:
+            directory: Путь к директории (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию '.').
+        """
+        return f"contents of {directory}"
+
+    config = AIConfig(
+        provider="openai",
+        api_key="sb-test-key",
+        model="deepseek/deepseek-v4.1-flash:free",
+        base_url="https://api.sandbase.ai/v1",
+        request_timeout=300.0,
+    )
+    provider = OpenAICompatProvider(config)
+    provider._client = FakeClient([
+        _make_response(
+            tool_calls=[_make_tool_call("call_1", "list_dir", {"directory": "portal_volya"})],
+            prompt_tokens=250, completion_tokens=20, finish_reason="tool_calls",
+        ),
+        TimeoutError("Request timed out."),
+    ])
+
+    def executor(name, args):
+        return list_dir(**args)
+
+    result = provider.generate_with_tools(
+        system_instruction="Ты Ладомир.",
+        user_message="Посмотри папку и расскажи.",
+        tools=[list_dir],
+        tool_executor=executor,
+        player_name="Ладомир",
+        temperature=0.2,
+        followup_prompt="Сформулируй ответ Сигу.",
+    )
+
+    assert result.timed_out is True
+    assert result.error is not None
+    assert "Request timed out" in result.error
+    assert result.tools_called == ["list_dir"]
+    assert "прервалась по таймауту (таймаут 300 с)" in result.text
+    assert "До обрыва я успел выполнить:" in result.text
+    assert "list_dir" in result.text
+    assert "portal_volya" in result.text
+    assert "contents of portal_volya" in result.text
+    assert "Следующий шаг модели не был получен" in result.text
+    assert "📜 Журнал действий" in result.text
+
+    assert len(result.llm_calls) == 2
+    assert result.llm_calls[0]["status"] == "ok"
+    assert result.llm_calls[0]["total_tokens"] == 270
+    assert result.llm_calls[1]["status"] == "timeout"
+    assert "Request timed out" in result.llm_calls[1]["error"]
+    assert isinstance(result.llm_calls[1]["duration_sec"], float)
+    assert result.tool_events[0]["arguments"] == {"directory": "portal_volya"}
+    assert result.tool_events[0]["status"] == "ok"
+    assert len(provider._client.completions.calls) == 2
+
+
+def test_openai_provider_empty_final_reply_reports_tool_progress():
+    """Пустой ответ модели после инструментов не теряется: капля честно перечисляет действия."""
+    def edit_file(path: str, target: str, replacement: str) -> str:
+        """Точечная правка файла.
+
+        Args:
+            path: Путь к файлу (ОБЯЗАТЕЛЬНЫЙ).
+            target: Искомый фрагмент (ОБЯЗАТЕЛЬНЫЙ).
+            replacement: Новый фрагмент (ОБЯЗАТЕЛЬНЫЙ).
+        """
+        return f"Файл {path} успешно обновлён."
+
+    config = AIConfig(
+        provider="openai",
+        api_key="sb-test-key",
+        model="deepseek/deepseek-v4.1-flash:free",
+        base_url="https://api.sandbase.ai/v1",
+    )
+    provider = OpenAICompatProvider(config)
+    provider._client = FakeClient([
+        _make_response(
+            tool_calls=[_make_tool_call(
+                "call_1", "edit_file",
+                {"path": "portal_volya/ui_desktop/quest_tree.py", "target": "old", "replacement": "new"},
+            )],
+            prompt_tokens=100, completion_tokens=10, finish_reason="tool_calls",
+        ),
+        _make_response(content="", prompt_tokens=120, completion_tokens=0),
+        _make_response(content="", prompt_tokens=120, completion_tokens=0),
+    ])
+
+    def executor(name, args):
+        return edit_file(**args)
+
+    result = provider.generate_with_tools(
+        system_instruction="Ты Ладомир.",
+        user_message="Поправь файл.",
+        tools=[edit_file],
+        tool_executor=executor,
+        player_name="Ладомир",
+        temperature=0.2,
+        followup_prompt="Сформулируй ответ Сигу.",
+    )
+
+    assert result.text
+    assert "не вернуло итоговый текст ответа" in result.text
+    assert "Во время работы я успел выполнить:" in result.text
+    assert "edit_file" in result.text
+    assert "quest_tree.py" in result.text
+    assert "📜 Журнал действий" in result.text
+    assert result.error is None
+    assert result.timed_out is False
+    assert result.tools_called == ["edit_file"]
+    assert len(result.tool_events) == 1
+    assert len(result.llm_calls) == 3

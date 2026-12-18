@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from portal_volya.core.models import DropKind, FlowDrop, FlowKind
 from portal_volya.node import VolyaNode
 from portal_volya.triad.engine import AddressingKind
+from portal_volya.ui_desktop.ai_log_window import AiDropLogWindow
 from portal_volya.ui_desktop.auth_dialogs import make_circular_pixmap
 from portal_volya.ui_desktop.avatar_generator import generate_default_avatar_png
 
@@ -100,6 +101,13 @@ class LivingFlowStreamMixin:
         self._active_flow_drops.clear()
         self._flow_input_active = False
         self.flow_drop_input.setVisible(False)
+        self._flow_drop_hitboxes.clear()
+        if hasattr(self, "_flow_drop_log_hitboxes"):
+            self._flow_drop_log_hitboxes.clear()
+        if hasattr(self, "_hovered_flow_drop_id"):
+            self._hovered_flow_drop_id = None
+        if hasattr(self, "_hovered_flow_log_drop_id"):
+            self._hovered_flow_log_drop_id = None
         self.update()
 
     def _tick_pending_drop_anim(self) -> None:
@@ -153,13 +161,24 @@ class LivingFlowStreamMixin:
             input_w - 24, (self.flow_drop_input.height() - 20) // 2
         )
 
-    def _calculate_drop_bubble_height(self, content: str, bubble_width: float = 524.0) -> float:
+    def _drop_has_ai_log(self, drop: FlowDrop) -> bool:
+        """Есть ли у капли ссылка на сохранённый журнал действий ИИ."""
+        details = getattr(drop, "details", None) or {}
+        return bool(details.get("ai_drop_log"))
+
+    def _calculate_drop_bubble_height(
+        self,
+        content: str,
+        bubble_width: float = 524.0,
+        has_log: bool = False,
+    ) -> float:
         """Точный расчет высоты капли мысли на базе QFontMetrics с переносом строк без обрезания."""
         font = QFont("Georgia", 11)
         fm = QFontMetrics(font)
         text_w = max(60, int(bubble_width - 24.0))
         rect = fm.boundingRect(0, 0, text_w, 100000, Qt.TextFlag.TextWordWrap, content)
-        return max(44.0, float(rect.height() + 32.0))
+        extra = 20.0 if has_log else 0.0
+        return max(44.0, float(rect.height() + 32.0 + extra))
 
     def _submit_new_flow_drop(self) -> None:
         """Отправка новой капли мысли в поток с неблокирующим откликом и живым статусом ИИ."""
@@ -284,6 +303,21 @@ class LivingFlowStreamMixin:
         self._copied_drop_badge_timer.start(1800)
         self.update()
 
+    def _open_ai_drop_log(self, drop: FlowDrop) -> None:
+        """Открытие прозрачного окна с журналом действий ИИ по капле."""
+        window = getattr(self, "_ai_log_window", None)
+        if window is None:
+            window = AiDropLogWindow(parent=self)
+            self._ai_log_window = window
+        window.load_drop_log(
+            self.node.node_dir,
+            drop.id,
+            author_name=drop.author_name or "ИИ",
+        )
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
     def _is_near_flow_spiral(self, pt: QPointF) -> bool:
         """Проверка наведения на двойную спираль активного потока."""
         if not self._active_flow_id:
@@ -374,7 +408,9 @@ class LivingFlowStreamMixin:
 
         for drop in self._active_flow_drops:
             is_mine = self._is_drop_mine(drop)
-            h_drop = self._calculate_drop_bubble_height(drop.content, self._flow_drop_width)
+            h_drop = self._calculate_drop_bubble_height(
+                drop.content, self._flow_drop_width, has_log=self._drop_has_ai_log(drop)
+            )
             if is_mine:
                 y_pos = max(y_cursor, y_left_last + 26.0)
                 y_left_last = y_pos + h_drop
@@ -482,6 +518,8 @@ class LivingFlowStreamMixin:
 
         # 5. Отрисовка нанизанных капель ВНУТРЬ потока
         self._flow_drop_hitboxes.clear()
+        if hasattr(self, "_flow_drop_log_hitboxes"):
+            self._flow_drop_log_hitboxes.clear()
         y_turn = 240.0
         y_clip_bottom = y_btn - 28.0
         clip_rect = QRectF(0.0, y_turn, float(self.width()), max(10.0, y_clip_bottom - y_turn))
@@ -492,7 +530,9 @@ class LivingFlowStreamMixin:
 
         for drop in self._active_flow_drops:
             is_mine = self._is_drop_mine(drop)
-            h_drop = self._calculate_drop_bubble_height(drop.content, self._flow_drop_width)
+            h_drop = self._calculate_drop_bubble_height(
+                drop.content, self._flow_drop_width, has_log=self._drop_has_ai_log(drop)
+            )
 
             if is_mine:
                 y_pos = max(y_c, y_l_acc + 26.0)
@@ -539,11 +579,13 @@ class LivingFlowStreamMixin:
             painter.setOpacity(fade)
             if is_mine:
                 self._draw_strung_user_drop(
-                    painter, pt_node, drop, h_drop, glow_color, core_color, bubble_width=b_w
+                    painter, pt_node, drop, h_drop, glow_color, core_color,
+                    bubble_width=b_w, visible_clip=clip_rect,
                 )
             else:
                 self._draw_strung_partner_drop(
-                    painter, pt_node, drop, h_drop, glow_color, core_color, bubble_width=b_w
+                    painter, pt_node, drop, h_drop, glow_color, core_color,
+                    bubble_width=b_w, visible_clip=clip_rect,
                 )
             painter.restore()
 
@@ -681,6 +723,7 @@ class LivingFlowStreamMixin:
         text_color: QColor,
         time_color: QColor,
         night: bool,
+        visible_clip: Optional[QRectF] = None,
     ) -> None:
         """Общая отрисовка карточки мысли (фон, подсветка, бейдж копирования, текст и время)."""
         painter.setPen(Qt.NoPen)
@@ -724,11 +767,51 @@ class LivingFlowStreamMixin:
             text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 16.0)
             painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, display_text)
         else:
+            has_log = self._drop_has_ai_log(drop)
             font = QFont("Georgia", 11)
             painter.setFont(font)
             painter.setPen(text_color)
-            text_rect = QRectF(bubble_rect.left() + 12.0, bubble_rect.top() + 8.0, bubble_rect.width() - 24.0, bubble_rect.height() - 26.0)
+            footer_reserve = 44.0 if has_log else 26.0
+            text_rect = QRectF(
+                bubble_rect.left() + 12.0,
+                bubble_rect.top() + 8.0,
+                bubble_rect.width() - 24.0,
+                max(12.0, bubble_rect.height() - footer_reserve),
+            )
             painter.drawText(text_rect, Qt.AlignLeft | Qt.TextWordWrap, drop.content)
+
+            if has_log:
+                link_font = QFont("Georgia", 9)
+                painter.setFont(link_font)
+                link_hovered = getattr(self, "_hovered_flow_log_drop_id", None) == drop.id
+                link_color = (
+                    QColor(125, 211, 252, 255)
+                    if link_hovered
+                    else (QColor(125, 211, 252, 220) if not night else QColor(147, 197, 253, 210))
+                )
+                painter.setPen(link_color)
+                link_text = "📜 Журнал действий"
+                fm_link = QFontMetrics(link_font)
+                link_w = float(fm_link.horizontalAdvance(link_text)) + 6.0
+                link_rect = QRectF(
+                    bubble_rect.left() + 12.0,
+                    bubble_rect.bottom() - 22.0,
+                    min(link_w, max(80.0, bubble_rect.width() - 100.0)),
+                    16.0,
+                )
+                painter.drawText(link_rect, Qt.AlignLeft | Qt.AlignVCenter, link_text)
+                if link_hovered:
+                    underline_y = link_rect.bottom() - 1.0
+                    painter.drawLine(
+                        QPointF(link_rect.left(), underline_y),
+                        QPointF(link_rect.left() + min(link_w, link_rect.width()), underline_y),
+                    )
+                if hasattr(self, "_flow_drop_log_hitboxes"):
+                    hit_rect = link_rect.adjusted(-4.0, -2.0, 4.0, 2.0)
+                    if visible_clip is not None:
+                        hit_rect = hit_rect.intersected(visible_clip)
+                    if not hit_rect.isEmpty():
+                        self._flow_drop_log_hitboxes.append((hit_rect, drop))
 
             time_str = ""
             try:
@@ -751,6 +834,7 @@ class LivingFlowStreamMixin:
         glow_color: QColor,
         core_color: QColor,
         bubble_width: float = 524.0,
+        visible_clip: Optional[QRectF] = None,
     ) -> None:
         """Отрисовка капли игрока, нанизанной на левую ветвь."""
         painter.save()
@@ -831,7 +915,9 @@ class LivingFlowStreamMixin:
         painter.drawEllipse(c_av, r_av, r_av)
 
         bubble_rect = QRectF(p_end.x() + 4.0, node_pt.y() - 10.0, bubble_width, h_drop)
-        self._draw_drop_bubble_content(painter, bubble_rect, drop, text_color, time_color, night)
+        self._draw_drop_bubble_content(
+            painter, bubble_rect, drop, text_color, time_color, night, visible_clip=visible_clip
+        )
         painter.restore()
 
     def _draw_strung_partner_drop(
@@ -843,6 +929,7 @@ class LivingFlowStreamMixin:
         glow_color: QColor,
         core_color: QColor,
         bubble_width: float = 524.0,
+        visible_clip: Optional[QRectF] = None,
     ) -> None:
         """Отрисовка капли собеседника/ИИ, нанизанной на правую ветвь."""
         painter.save()
@@ -928,5 +1015,7 @@ class LivingFlowStreamMixin:
         painter.drawEllipse(c_av, r_av, r_av)
 
         bubble_rect = QRectF(p_end.x() - bubble_width - 4.0, node_pt.y() - 10.0, bubble_width, h_drop)
-        self._draw_drop_bubble_content(painter, bubble_rect, drop, text_color, time_color, night)
+        self._draw_drop_bubble_content(
+            painter, bubble_rect, drop, text_color, time_color, night, visible_clip=visible_clip
+        )
         painter.restore()

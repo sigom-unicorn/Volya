@@ -388,7 +388,10 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
 
         # Интерактивное копирование текста капель
         self._flow_drop_hitboxes: list[tuple[QRectF, FlowDrop]] = []
+        self._flow_drop_log_hitboxes: list[tuple[QRectF, FlowDrop]] = []
         self._hovered_flow_drop_id: Optional[str] = None
+        self._hovered_flow_log_drop_id: Optional[str] = None
+        self._ai_log_window = None
         self._copied_drop_id: Optional[str] = None
         self._copied_drop_badge_timer = QTimer(self)
         self._copied_drop_badge_timer.setSingleShot(True)
@@ -896,17 +899,30 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
             old_spiral_hov = self._flow_spiral_hovered
             old_drop_hov = self._flow_drop_btn_hovered
             old_hov_drop = self._hovered_flow_drop_id
+            old_hov_log = self._hovered_flow_log_drop_id
 
             self._flow_spiral_hovered = self._is_near_flow_spiral(pt)
             self._flow_drop_btn_hovered = self._is_near_flow_drop_btn(pt)
 
-            self._hovered_flow_drop_id = None
-            for rect, drop in self._flow_drop_hitboxes:
+            self._hovered_flow_log_drop_id = None
+            for rect, drop in self._flow_drop_log_hitboxes:
                 if rect.contains(pt):
-                    self._hovered_flow_drop_id = drop.id
+                    self._hovered_flow_log_drop_id = drop.id
                     break
 
-            if self._flow_spiral_hovered or self._flow_drop_btn_hovered or self._hovered_flow_drop_id:
+            self._hovered_flow_drop_id = None
+            if not self._hovered_flow_log_drop_id:
+                for rect, drop in self._flow_drop_hitboxes:
+                    if rect.contains(pt):
+                        self._hovered_flow_drop_id = drop.id
+                        break
+
+            if (
+                self._flow_spiral_hovered
+                or self._flow_drop_btn_hovered
+                or self._hovered_flow_drop_id
+                or self._hovered_flow_log_drop_id
+            ):
                 self.setCursor(Qt.PointingHandCursor)
                 self._auto_close_timer.stop()
 
@@ -914,6 +930,7 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
                 old_spiral_hov != self._flow_spiral_hovered
                 or old_drop_hov != self._flow_drop_btn_hovered
                 or old_hov_drop != self._hovered_flow_drop_id
+                or old_hov_log != self._hovered_flow_log_drop_id
             ):
                 self.update()
 
@@ -948,6 +965,11 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
                 self._toggle_flow_input()
                 event.accept()
                 return
+            for rect, drop in self._flow_drop_log_hitboxes:
+                if rect.contains(pt):
+                    self._open_ai_drop_log(drop)
+                    event.accept()
+                    return
             # Клик по капле мысли копирует её текст в буфер обмена
             for rect, drop in self._flow_drop_hitboxes:
                 if rect.contains(pt):

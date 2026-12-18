@@ -293,3 +293,103 @@ def test_living_flow_stream_on_canvas(qapp):
         node.close()
         del node
         gc.collect()
+
+
+def test_flow_drop_ai_log_link_opens_transparent_window(qapp):
+    """Ссылка «Журнал действий» в капле открывает прозрачное окно с текстом лог-файла."""
+    from unittest.mock import patch
+    from portal_volya.ladomir.player import LadomirReply
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        lad_pk = node.triad.ladomir_pk
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            kind=FlowKind.CONVERSATION,
+            title="Зодчество с журналом",
+            participants=[lad_pk],
+        )
+        lad_reply = LadomirReply(
+            text="Проверил структуру папки, Сиг.",
+            tools_called=["list_dir"],
+            provider="openai",
+            model="test-model",
+            started_at="2026-12-18T10:00:00+00:00",
+            finished_at="2026-12-18T10:00:02+00:00",
+            duration_sec=2.0,
+            llm_calls=[
+                {
+                    "stage": "chat",
+                    "round": 1,
+                    "timestamp": "2026-12-18T10:00:00+00:00",
+                    "duration_sec": 1.5,
+                    "status": "ok",
+                    "prompt_tokens": 100,
+                    "completion_tokens": 10,
+                    "total_tokens": 110,
+                    "finish_reason": "stop",
+                    "error": None,
+                }
+            ],
+            tool_events=[
+                {
+                    "round": 1,
+                    "name": "list_dir",
+                    "arguments": {"directory": "portal_volya"},
+                    "arguments_raw": '{"directory": "portal_volya"}',
+                    "duration_sec": 0.1,
+                    "status": "ok",
+                    "result_preview": "ai_core\nladomir",
+                    "result_chars": 17,
+                    "calls_tokens": "Токены раунда #1: prompt=100, completion=10, total=110",
+                }
+            ],
+        )
+        with patch.object(node.ladomir, "generate_reply", return_value=lad_reply):
+            res = node.post_flow_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                content="@лад, посмотри папку",
+            )
+        assert res.first_reply is not None
+        assert res.first_reply.details.get("ai_drop_log") is True
+
+        hud = QuestTreeHUD(node)
+        hud.resize(1200, 800)
+        hud.show()
+        hud.open_flow(flow.id)
+
+        pix = QPixmap(1200, 800)
+        hud.render(pix)
+        assert len(hud._flow_drop_log_hitboxes) == 1
+        link_rect, log_drop = hud._flow_drop_log_hitboxes[0]
+        assert log_drop.id == res.first_reply.id
+
+        move_ev = QMouseEvent(
+            QMouseEvent.Type.MouseMove, link_rect.center(),
+            Qt.NoButton, Qt.NoButton, Qt.NoModifier,
+        )
+        hud.mouseMoveEvent(move_ev)
+        assert hud._hovered_flow_log_drop_id == log_drop.id
+
+        click_ev = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress, link_rect.center(),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        )
+        hud.mousePressEvent(click_ev)
+
+        window = hud._ai_log_window
+        assert window is not None
+        assert window.testAttribute(Qt.WA_TranslucentBackground) is True
+        assert bool(window.windowFlags() & Qt.FramelessWindowHint) is True
+        log_text = window.text_edit.toPlainText()
+        assert f"ID капли: {res.first_reply.id}" in log_text
+        assert "list_dir" in log_text
+        assert "prompt=100" in log_text
+        assert "Проверил структуру папки, Сиг." in log_text
+
+        window.close()
+        hud.deleteLater()
+        node.close()
+        del node
+        gc.collect()
