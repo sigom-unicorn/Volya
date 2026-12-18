@@ -3,9 +3,7 @@
 """
 
 import gc
-from pathlib import Path
 import tempfile
-import pytest
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QPixmap
@@ -15,14 +13,6 @@ from portal_volya.core.models import FlowKind, QuestFlow
 from portal_volya.node import VolyaNode
 from portal_volya.ui_desktop.flow_stream_view import LivingFlowStreamMixin
 from portal_volya.ui_desktop.quest_tree import QuestTreeHUD
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if not app:
-        app = QApplication([])
-    return app
 
 
 def test_quest_tree_dual_arc_flow_menu(qapp):

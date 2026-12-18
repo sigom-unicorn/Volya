@@ -2,12 +2,6 @@
 Тестирование канонического Merkle DAG (Вольного Древа) на базе RocksDB.
 """
 
-import shutil
-import tempfile
-from pathlib import Path
-
-import pytest
-
 from portal_volya.core.crypto import KeyPair
 from portal_volya.core.models import (
     DropKind,
@@ -22,26 +16,9 @@ from portal_volya.core.genesis import ensure_genesis_tree
 from portal_volya.storage.dag_store import DagStore
 
 
-@pytest.fixture
-def temp_dag_store():
-    tmp_dir = Path(tempfile.mkdtemp(prefix="test_dag_volya_"))
-    store = DagStore(db_path=tmp_dir / "dag.rocksdb")
-
-    key_sigom = KeyPair.generate()
-    key_ladomir = KeyPair.generate()
-    key_eira = KeyPair.generate()
-
-    ensure_genesis_tree(store, key_sigom, key_ladomir, key_eira)
-
-    yield store, key_sigom, key_ladomir, key_eira
-
-    store.close()
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def test_genesis_tree_structure(temp_dag_store):
+def test_genesis_tree_structure(temp_store_with_genesis):
     """Проверка правильности ярусов Вольного Древа при посадке корня."""
-    store, key_sigom, _, _ = temp_dag_store
+    store, key_sigom, _, _ = temp_store_with_genesis
 
     # 1. Проверяем Корень
     root = store.get_quest("quest-volya-root")
@@ -74,12 +51,12 @@ def test_genesis_tree_structure(temp_dag_store):
     assert "Посвящение" in [q.title for q in children_after]
 
 
-def test_flow_drops_with_resource_tool_artifact(temp_dag_store):
+def test_flow_drops_with_resource_tool_artifact(temp_store_with_genesis):
     """
     Проверка движения капель в потоке сока Древа:
     Каплей может быть текст, ресурс, инструмент или артефакт!
     """
-    store, key_sigom, _, _ = temp_dag_store
+    store, key_sigom, _, _ = temp_store_with_genesis
 
     portal = store.get_quest("quest-portal-volya")
     assert portal is not None

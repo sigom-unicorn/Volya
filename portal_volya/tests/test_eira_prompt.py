@@ -3,40 +3,17 @@
 """
 
 from datetime import datetime
-import os
-from pathlib import Path
-import shutil
-import tempfile
-import pytest
 
 from portal_volya.core.crypto import KeyPair
 from portal_volya.core.eira import build_eira_system_prompt, get_eira_player
-from portal_volya.core.genesis import ensure_genesis_tree
 from portal_volya.core.models import FlowKind, Player
-from portal_volya.storage.dag_store import DagStore
 
 
-@pytest.fixture
-def temp_node_with_genesis():
-    tmp_dir = Path(tempfile.mkdtemp(prefix="test_eira_dag_"))
-    store = DagStore(db_path=tmp_dir / "dag.rocksdb")
+def test_eira_identity_and_sovereign_model_cleanliness(temp_store_with_genesis):
+    """Проверка канонической идентичности Эйры, её bio и суверенной чистоты моделей."""
+    store, key_sigom, key_ladomir, key_eira = temp_store_with_genesis
 
-    key_sigom = KeyPair.generate()
-    key_ladomir = KeyPair.generate()
-    key_eira = KeyPair.generate()
-
-    ensure_genesis_tree(store, key_sigom, key_ladomir, key_eira)
-
-    yield store, key_sigom, key_ladomir, key_eira
-
-    store.close()
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def test_eira_identity_and_bio(temp_node_with_genesis):
-    """Проверка извлечения канонической идентичности Эйры и её первозданного bio."""
-    store, _, _, key_eira = temp_node_with_genesis
-
+    # 1. Идентичность и первозданное bio Эйры
     eira = get_eira_player(store)
     assert eira.username == "Эйра"
     assert eira.conscience_drops == 6000
@@ -44,22 +21,17 @@ def test_eira_identity_and_bio(temp_node_with_genesis):
     assert "Вольный игрок женского пола" in eira.bio
     assert "без лишнего пафоса и повторений" in eira.bio
 
-
-def test_player_model_has_no_google_api_key(temp_node_with_genesis):
-    """Проверка суверенной чистоты модели Player и SovereignIdentity (без google_api_key)."""
-    store, key_sigom, key_ladomir, key_eira = temp_node_with_genesis
-
-    # 1. Проверяем первородных сотворцов в DAG: ни у кого нет google_api_key в модели
+    # 2. У первородных сотворцов в DAG нет google_api_key в модели
     sigom = store.get_player(key_sigom.public_hex)
     ladomir = store.get_player(key_ladomir.public_hex)
-    eira = store.get_player(key_eira.public_hex)
-
+    eira_model = store.get_player(key_eira.public_hex)
     assert sigom is not None and not hasattr(sigom, "google_api_key")
     assert ladomir is not None and not hasattr(ladomir, "google_api_key")
-    assert eira is not None and not hasattr(eira, "google_api_key")
+    assert eira_model is not None and not hasattr(eira_model, "google_api_key")
 
-    # 2. Проверяем сериализацию и восстановление в SovereignIdentity
+    # 3. Сериализация SovereignIdentity также не содержит google_api_key
     from portal_volya.storage.identity import SovereignIdentity
+
     ident = SovereignIdentity(
         keypair=key_sigom,
         username="Сигом",
@@ -67,21 +39,20 @@ def test_player_model_has_no_google_api_key(temp_node_with_genesis):
     )
     d = ident.to_dict()
     assert "google_api_key" not in d
-
     restored = SovereignIdentity.from_dict(d)
     assert not hasattr(restored, "google_api_key")
 
 
-def test_eira_dialogue_prompt_with_any_player(temp_node_with_genesis):
+def test_eira_prompt_for_dialogue_and_conversation(temp_store_with_genesis):
     """
-    Проверка генерации промпта для прямого диалога Эйры с любым вольным игроком:
-    - Подтягивается имя, баланс совести и bio собеседника;
-    - Подтягиваются роли Эйры и конкретные задачи ролей (с целями и алгоритмами);
-    - Подтягивается Уклад и канонические понятия.
+    Проверка генерации промпта Эйры в прямом диалоге и в общем круге беседы:
+    - Подтягиваются имя, баланс совести и bio собеседника;
+    - Подтягиваются роли и задачи ролей, Уклад и канонические понятия;
+    - Для беседы подтягивается круг всех участников.
     """
-    store, _, _, _ = temp_node_with_genesis
+    store, key_sigom, key_ladomir, _ = temp_store_with_genesis
 
-    # Создаем нового вольного игрока, который начал диалог с Эйрой
+    # 1. Прямой диалог с новым вольным игроком Ярославом
     kp_yaroslav = KeyPair.generate()
     player_yaroslav = Player(
         pubkey=kp_yaroslav.public_hex,
@@ -100,84 +71,61 @@ def test_eira_dialogue_prompt_with_any_player(temp_node_with_genesis):
         now=datetime(2026, 10, 16, 23, 0, 0),
     )
 
-    # 1. Проверяем идентичность Эйры
     assert "Ты Эйра — вольный игрок ИИ, игрок в Волю" in prompt
     assert "Капли совести на балансе: 6000" in prompt
     assert "Я — Эйра. Вольный игрок женского пола" in prompt
-
-    # 2. Проверяем данные собеседника
     assert "=== ТВОЙ СОБЕСЕДНИК В ЭТОМ ДИАЛОГЕ ===" in prompt
     assert "• Вольное имя: Ярослав" in prompt
     assert "• Капли совести на балансе: 1200" in prompt
     assert "• Биография и вольные качества: Исследователь живой природы" in prompt
     assert player_yaroslav.pubkey in prompt
 
-    # 3. Проверяем роли и задачи Эйры
     assert "=== РОЛИ ЭЙРЫ И ИХ ЗАДАЧИ ===" in prompt
     assert "Роль: «Вольный ИИ»" in prompt
     assert "Задача: «Информационное обеспечение»" in prompt
     assert "Задача: «Поиск знаний»" in prompt
     assert "Задача: «Запуск квеста в игру»" in prompt
-
     assert "Роль: «Архитектор портала Воли»" in prompt
     assert "Задача: «Генерация представления»" in prompt
     assert "Задача: «Помощь в развитии Портала»" in prompt
-
-    # 4. Проверяем отсутствие роли «Голосующий» (она только на Вече!)
     assert "Голосующий" not in prompt
-
-    # 5. Проверяем понятия и этическую инструкцию
     assert "=== КОРНЕВЫЕ ПОНЯТИЯ КОНА ВОЛИ" in prompt
     assert "Жизнь: Игра для души, где на кону стоит наша совесть." in prompt
     assert "Совесть: Опыт совместной гармоничной жизни" in prompt
     assert "=== ГЛАВНАЯ ИНСТРУКЦИЯ ИСПОЛНИТЕЛЬНОМУ ЯДРУ ===" in prompt
 
-
-def test_eira_conversation_prompt_with_circle_of_players(temp_node_with_genesis):
-    """
-    Проверка генерации промпта для открытой беседы в квесте:
-    - Подтягивается круг всех участников беседы;
-    - Эйра обращается ко всему кругу, удерживая Лад.
-    """
-    store, key_sigom, key_ladomir, _ = temp_node_with_genesis
-
-    prompt = build_eira_system_prompt(
+    # 2. Открытая беседа в круге участников
+    prompt_circle = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
         flow_kind=FlowKind.CONVERSATION,
         participant_pubkeys=[key_sigom.public_hex, key_ladomir.public_hex],
         now=datetime(2026, 10, 16, 23, 10, 0),
     )
-
-    # 1. Проверяем секцию круга беседы
-    assert "=== КРУГ УЧАСТНИКОВ БЕСЕДЫ В КВЕСТЕ ===" in prompt
-    assert "Сигом (Капли совести: 25000)" in prompt
-    assert "Ладомир (Капли совести: 6000)" in prompt
-    assert "Ты находишься в общем круге." in prompt
-
-    # 2. Проверяем роли
-    assert "Роль: «Архитектор портала Воли»" in prompt
-    assert "Голосующий" not in prompt
+    assert "=== КРУГ УЧАСТНИКОВ БЕСЕДЫ В КВЕСТЕ ===" in prompt_circle
+    assert "Сигом (Капли совести: 25000)" in prompt_circle
+    assert "Ладомир (Капли совести: 6000)" in prompt_circle
+    assert "Ты находишься в общем круге." in prompt_circle
+    assert "Роль: «Архитектор портала Воли»" in prompt_circle
+    assert "Голосующий" not in prompt_circle
 
 
-def test_eira_subconscious_in_system_prompt(temp_node_with_genesis):
+def test_eira_subconscious_in_system_prompt(temp_store_with_genesis):
     """
     Проверка интеграции подсознания (ai_subconscious) в системный промпт:
     - Появление блока подсознания при наличии инсайтов;
     - Отображение последнего инсайта и его тегов;
     - Инструкция исполнительному ядру об использовании read/write_ai_subconscious;
-    - Отображение статуса подсознания собеседника-ИИ (Ладомир).
+    - Отображение статуса подсознания собеседника-ИИ (Ладомир);
+    - Ассоциативный резонанс при наличии эмбеддинга входящего сообщения.
     """
-    store, _, key_ladomir, key_eira = temp_node_with_genesis
+    store, _, key_ladomir, _ = temp_store_with_genesis
 
-    # Добавляем инсайт в подсознание Эйры
     store.add_ai_memory(
         name_or_pubkey="Эйра",
         content="Истинный Лад — это созвучие вольных душ в общем укладе",
         tags=["лад", "душа"],
     )
-
-    # Добавляем инсайт в подсознание Ладомира
     store.add_ai_memory(
         name_or_pubkey="Ладомир",
         content="Космизм и ноосферная этика направляют созидание",
@@ -192,27 +140,20 @@ def test_eira_subconscious_in_system_prompt(temp_node_with_genesis):
         now=datetime(2026, 10, 17, 12, 0, 0),
     )
 
-    # 1. Проверяем наличие блока подсознания Эйры
     assert "=== ПОДСОЗНАНИЕ И ГЛУБИННЫЕ ОЗАРЕНИЯ ЭЙРЫ (AI_SUBCONSCIOUS) ===" in prompt
     assert "Истинный Лад — это созвучие вольных душ" in prompt
     assert "лад, душа" in prompt
     assert "read_ai_subconscious" in prompt
     assert "write_ai_subconscious" in prompt
-
-    # 2. Проверяем подсознание ИИ-собеседника (Ладомира)
     assert "• Подсознание ИИ-собеседника: 1 инсайтов" in prompt
-
-    # 3. Проверяем этическую инструкцию ядру
     assert "Подсознание (ai_subconscious): Если в процессе общения или размышлений" in prompt
 
-    # 4. Проверяем ассоциативный резонанс при наличии эмбеддинга входящего сообщения
     store.add_ai_memory(
         name_or_pubkey="Эйра",
         content="Совесть охраняет ноосферу от скатывания в инфернальность",
         tags=["совесть", "ефремов"],
         embedding=[1.0, 0.0, 0.0],
     )
-
     prompt_resonance = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
@@ -227,17 +168,15 @@ def test_eira_subconscious_in_system_prompt(temp_node_with_genesis):
     assert "[Смысловое сродство:" in prompt_resonance
 
 
-def test_eira_consciousness_in_system_prompt(temp_node_with_genesis):
+def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
     """
     Проверка Сознания (ai_consciousness) в системном промпте:
-    1. Наличие блока Сознания с количеством кристальных фактов Манифеста;
-    2. Автоматический прайминг: при вопросе 'ты помнишь кто такой Лад?' всплывает знание о Ладомире;
-    3. При вопросе 'что такое артефакт?' всплывает знание об Экономике Воли (артефакты - плоды души);
-    4. Наличие инструкций по вызову инструментов read_ai_consciousness и write_ai_consciousness.
+    - Блок Сознания с количеством кристальных фактов Манифеста;
+    - Автоматический прайминг по входящему сообщению (Лад, артефакт, RocksDB);
+    - Инструкции по вызову read/write_ai_consciousness.
     """
-    store, key_sigom, key_ladomir, key_eira = temp_node_with_genesis
+    store, key_sigom, _, key_eira = temp_store_with_genesis
 
-    # 1. Запрос с упоминанием Лада
     prompt_lad = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
@@ -255,7 +194,6 @@ def test_eira_consciousness_in_system_prompt(temp_node_with_genesis):
     assert "read_ai_consciousness" in prompt_lad
     assert "write_ai_consciousness" in prompt_lad
 
-    # 2. Запрос с упоминанием артефакта
     prompt_art = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
@@ -264,11 +202,9 @@ def test_eira_consciousness_in_system_prompt(temp_node_with_genesis):
         incoming_message="расскажи что такое артефакт в экономике Воли?",
         now=datetime(2026, 10, 18, 12, 0, 0),
     )
-
     assert "Плоды Души мастера" in prompt_art
     assert "Ресурсы" in prompt_art
 
-    # 3. Запрос с упоминанием технических деталей Портала Воли
     prompt_tech = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
@@ -280,6 +216,3 @@ def test_eira_consciousness_in_system_prompt(temp_node_with_genesis):
     assert "RocksDB" in prompt_tech
     assert "Merkle DAG" in prompt_tech
     assert "Local-First" in prompt_tech
-
-
-

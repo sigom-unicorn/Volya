@@ -2,105 +2,51 @@
 Тестирование суверенных инструментов (EiraTools) и вольного игрока Эйры (EiraPlayer).
 """
 
-from pathlib import Path
-import shutil
-import tempfile
-import pytest
-
-from portal_volya.core.crypto import KeyPair
-from portal_volya.core.genesis import ensure_genesis_tree
 from portal_volya.eira import EiraPlayer, EiraTools
-from portal_volya.storage.dag_store import DagStore
 
 
-@pytest.fixture
-def temp_node_with_genesis():
-    tmp_dir = Path(tempfile.mkdtemp(prefix="test_eira_tools_"))
-    store = DagStore(db_path=tmp_dir / "dag.rocksdb")
-
-    key_sigom = KeyPair.generate()
-    key_ladomir = KeyPair.generate()
-    key_eira = KeyPair.generate()
-
-    ensure_genesis_tree(store, key_sigom, key_ladomir, key_eira)
-
-    yield store, key_sigom, key_ladomir, key_eira
-
-    store.close()
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def test_get_kon_concept_tool(temp_node_with_genesis):
-    """Проверка инструмента получения понятий Кона буква в букву."""
-    store, _, _, _ = temp_node_with_genesis
+def test_readonly_kon_and_tree_tools(temp_store_with_genesis):
+    """Проверка инструментов чтения: понятия Кона, квесты, игроки, ветви Древа."""
+    store, _, _, key_eira = temp_store_with_genesis
     tools = EiraTools(store)
 
-    # 1. Понятие «Совесть»
+    # 1. Понятия Кона буква в букву
     res_conscience = tools.get_kon_concept("Совесть")
     assert "Опыт совместной гармоничной жизни" in res_conscience
     assert "Каноническое понятие Кона «Совесть»" in res_conscience
-
-    # 2. Понятие «Жизнь»
-    res_life = tools.get_kon_concept("жизнь")
-    assert "Игра для души, где на кону стоит наша совесть" in res_life
-
-    # 3. Понятие «Лад»
-    res_lad = tools.get_kon_concept("Лад")
-    assert "Условие, которое по душе всем участникам" in res_lad
-
-    # 4. Несуществующее понятие
+    assert "Игра для души, где на кону стоит наша совесть" in tools.get_kon_concept("жизнь")
+    assert "Условие, которое по душе всем участникам" in tools.get_kon_concept("Лад")
     res_unknown = tools.get_kon_concept("Закон")
     assert "не зафиксировано в Коне Воли" in res_unknown
     assert "Базовые понятия Кона Воли" in res_unknown
 
-
-def test_get_quest_info_tool(temp_node_with_genesis):
-    """Проверка инструмента получения информации о квестах Вольного Древа."""
-    store, _, _, _ = temp_node_with_genesis
-    tools = EiraTools(store)
-
-    # По ID
+    # 2. Информация о квестах по ID и по названию
     info_root = tools.get_quest_info("quest-volya-root")
     assert "Квест: «Воля»" in info_root
     assert "Место проведения: Вселенная" in info_root
     assert "«Лад понятий»" in info_root
     assert "Роль: «Вольный ИИ»" in info_root
-
-    # По названию
     info_portal = tools.get_quest_info("Портал Воли")
     assert "Квест: «Портал Воли»" in info_portal
     assert "Архитектор портала Воли" in info_portal
 
-
-def test_get_player_info_tool(temp_node_with_genesis):
-    """Проверка инструмента получения профиля вольного игрока."""
-    store, key_sigom, _, key_eira = temp_node_with_genesis
-    tools = EiraTools(store)
-
-    # По имени
+    # 3. Профиль игрока по имени и по публичному ключу
     info_sigom = tools.get_player_info("Сигом")
     assert "Баланс капель совести: 25000" in info_sigom
     assert "Человек, автор и вдохновитель" in info_sigom
-
-    # По публичному ключу
     info_eira = tools.get_player_info(key_eira.public_hex)
     assert "Вольный игрок: Эйра" in info_eira
     assert "Баланс капель совести: 6000" in info_eira
 
-
-def test_list_tree_branches_tool(temp_node_with_genesis):
-    """Проверка инструмента обзора ветвей Вольного Древа."""
-    store, _, _, _ = temp_node_with_genesis
-    tools = EiraTools(store)
-
+    # 4. Обзор ветвей Древа
     branches = tools.list_tree_branches("quest-volya-root")
     assert "«Портал Воли»" in branches
     assert "Ветви, растущие от квеста" in branches
 
 
-def test_eira_player_init_and_tools_list(temp_node_with_genesis):
+def test_eira_player_init_and_tools_list(temp_store_with_genesis):
     """Проверка инициализации EiraPlayer и интеграции с EiraTools."""
-    store, _, _, _ = temp_node_with_genesis
+    store, _, _, _ = temp_store_with_genesis
 
     player = EiraPlayer(store=store)
     assert player.provider_name in ("gemini", "openai")
@@ -112,7 +58,7 @@ def test_eira_player_init_and_tools_list(temp_node_with_genesis):
     assert "Условие, которое по душе всем участникам" in res
 
 
-def test_subconscious_tools_read_and_write(temp_node_with_genesis):
+def test_subconscious_tools_read_and_write(temp_store_with_genesis):
     """
     Проверка инструментов чтения и записи в подсознание (ai_subconscious):
     - Чистое подсознание при старте;
@@ -123,7 +69,7 @@ def test_subconscious_tools_read_and_write(temp_node_with_genesis):
     - Отображение счётчика подсознания в get_player_info;
     - Вызов через execute_tool.
     """
-    store, _, _, key_eira = temp_node_with_genesis
+    store, _, _, key_eira = temp_store_with_genesis
     tools = EiraTools(store)
 
     # 1. Чтение из чистого подсознания Эйры
@@ -194,14 +140,14 @@ def test_subconscious_tools_read_and_write(temp_node_with_genesis):
     assert "показано 1 из 2 инсайтов" in res_exec
 
 
-def test_subconscious_vector_embedding_search(temp_node_with_genesis):
+def test_subconscious_vector_embedding_search(temp_store_with_genesis):
     """
     Проверка истинного ассоциативного векторного поиска в подсознании по embedding:
     - Вычисление косинусного сродства между семантическими векторами;
     - Ранжирование озарений по смысловой близости к запросу;
     - Отсечение нерелевантных мыслей по min_similarity.
     """
-    store, _, _, _ = temp_node_with_genesis
+    store, _, _, _ = temp_store_with_genesis
 
     # Словарь детерминированных семантических векторов для теста
     mock_vectors = {
@@ -253,7 +199,7 @@ def test_subconscious_vector_embedding_search(temp_node_with_genesis):
     assert "Гончарное ремесло" not in res_associative
 
 
-def test_ai_consciousness_manifesto_seeded(temp_node_with_genesis):
+def test_ai_consciousness_manifesto_seeded(temp_store_with_genesis):
     """
     Проверка Сознания (ai_consciousness) Эйры:
     1. Наличие первородных 18 кристаллов Манифеста после генезиса;
@@ -263,7 +209,7 @@ def test_ai_consciousness_manifesto_seeded(temp_node_with_genesis):
     5. Запись нового знания через write_ai_consciousness и извлечение через read_ai_consciousness;
     6. Ранжирование по максимальному пересечению хэштегов.
     """
-    store, _, _, _ = temp_node_with_genesis
+    store, _, _, _ = temp_store_with_genesis
     tools = EiraTools(store=store)
 
     # 1. Проверяем, что в генезисе засеяны кристаллы Манифеста
@@ -337,9 +283,9 @@ def test_tools_passport_docstrings():
             assert section in doc, f"В инструменте {tool_fn.__name__} отсутствует раздел паспорта: '{section}'!"
 
 
-def test_capture_portal_view(temp_node_with_genesis):
+def test_capture_portal_view(temp_store_with_genesis):
     """Проверка инструмента зрительного восприятия Эйры capture_portal_view."""
-    store, _, _, _ = temp_node_with_genesis
+    store, _, _, _ = temp_store_with_genesis
     tools = EiraTools(store=store)
 
     # 1. При отсутствии провайдера и в headless-окружении возвращается статус

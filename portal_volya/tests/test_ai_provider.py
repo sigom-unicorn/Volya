@@ -3,12 +3,13 @@
 - разрешение конфигурации из переменных среды;
 - конвертация Python-инструментов в OpenAI JSON Schema;
 - цикл Function Calling и трансляция статусов через OpenAI-совместимый провайдер (без сети);
-- передача изображения в зрительный контур.
+- передача изображения в зрительный контур;
+- разбор утёкшей DSML-разметки вызовов инструментов.
 """
 
 import json
 from types import SimpleNamespace
-from typing import List, Union
+from typing import List
 
 from portal_volya.ai_core.llm import (
     AIConfig,
@@ -67,54 +68,46 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=self.completions)
 
 
-def test_resolve_ai_config_sandbase_default(monkeypatch):
+def test_resolve_ai_config(monkeypatch):
+    # SandBase по умолчанию при наличии SANDBASE_API_KEY
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("SANDBASE_API_KEY", "sb-test-key")
 
     config = resolve_ai_config()
-
     assert config.provider == "openai"
     assert config.api_key == "sb-test-key"
     assert config.base_url == "https://api.sandbase.ai/v1"
     assert config.model == "deepseek/deepseek-v4.1-flash:free"
 
-
-def test_resolve_ai_config_env_overrides(monkeypatch):
-    _clear_ai_env(monkeypatch)
-    monkeypatch.setenv("SANDBASE_API_KEY", "sb-test-key")
+    # Переопределения через переменные среды
     monkeypatch.setenv("AI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("AI_MODEL", "custom/model")
     monkeypatch.setenv("AI_EXTRA_BODY", '{"reasoning_effort": "low"}')
 
-    config = resolve_ai_config()
+    config_override = resolve_ai_config()
+    assert config_override.provider == "openai"
+    assert config_override.base_url == "https://example.invalid/v1"
+    assert config_override.model == "custom/model"
+    assert config_override.extra_body == {"reasoning_effort": "low"}
 
-    assert config.provider == "openai"
-    assert config.base_url == "https://example.invalid/v1"
-    assert config.model == "custom/model"
-    assert config.extra_body == {"reasoning_effort": "low"}
-
-
-def test_resolve_ai_config_gemini_fallback(monkeypatch):
+    # Фоллбэк на Gemini при наличии GOOGLE_API_KEY
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
 
-    config = resolve_ai_config()
+    config_gemini = resolve_ai_config()
+    assert config_gemini.provider == "gemini"
+    assert config_gemini.api_key == "google-test-key"
+    assert config_gemini.base_url is None
+    assert config_gemini.model == "gemini-3.5-flash-lite"
+    assert config_gemini.embedding_api_key == "google-test-key"
 
-    assert config.provider == "gemini"
-    assert config.api_key == "google-test-key"
-    assert config.base_url is None
-    assert config.model == "gemini-3.5-flash-lite"
-    assert config.embedding_api_key == "google-test-key"
-
-
-def test_resolve_ai_config_explicit_empty_key_legacy(monkeypatch):
+    # Явно переданный пустой api_key сохраняет легаси-семантику Gemini
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("SANDBASE_API_KEY", "sb-test-key")
 
-    config = resolve_ai_config(api_key="")
-
-    assert config.provider == "gemini"
-    assert config.api_key == ""
+    config_legacy = resolve_ai_config(api_key="")
+    assert config_legacy.provider == "gemini"
+    assert config_legacy.api_key == ""
 
 
 def test_ladomir_player_selects_sandbase_provider(monkeypatch):
@@ -241,7 +234,7 @@ def test_openai_provider_vision_request():
     assert vision_content[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
-def test_parse_dsml_tool_calls_and_strip():
+def test_dsml_parsing_history_sanitization_and_strip():
     raw = (
         "Проверю тесты.\n"
         '<|DSML| calls>\n'
@@ -252,7 +245,6 @@ def test_parse_dsml_tool_calls_and_strip():
     )
 
     calls, cleaned = parse_dsml_tool_calls(raw)
-
     assert len(calls) == 1
     assert calls[0]["name"] == "run_command"
     assert json.loads(calls[0]["arguments"]) == {
@@ -272,6 +264,27 @@ def test_parse_dsml_tool_calls_and_strip():
     assert calls_fw[0]["name"] == "read_file"
     assert json.loads(calls_fw[0]["arguments"]) == {"start_line": 1, "path": "a&b.py"}
     assert cleaned_fw == ""
+
+    config = AIConfig(
+        provider="openai",
+        api_key="sb-test-key",
+        model="deepseek/deepseek-v4.1-flash:free",
+        base_url="https://api.sandbase.ai/v1",
+    )
+    provider = OpenAICompatProvider(config)
+    history = [
+        {
+            "role": "assistant",
+            "content": '<|DSML| calls><|DSML| invoke name="list_dir"></|DSML| invoke></|DSML| calls>',
+        },
+        {"role": "assistant", "content": "Обычный ответ."},
+    ]
+    messages = provider._build_messages("Ты Ладомир.", history, "Продолжай.")
+
+    assistant_contents = [m["content"] for m in messages if m["role"] == "assistant"]
+    assert assistant_contents == ["Обычный ответ."]
+    assert all("DSML" not in m["content"] for m in messages)
+    assert strip_dsml_markup("Готово.<|DSML| calls>мусор</|DSML| calls>") == "Готово."
 
 
 def test_openai_provider_executes_leaked_dsml_tool_call():
@@ -333,27 +346,3 @@ def test_openai_provider_executes_leaked_dsml_tool_call():
     assert second_messages[-1]["role"] == "tool"
     assert second_messages[-1]["tool_call_id"] == "dsml_1_0"
     assert "[Return code: 0]" in second_messages[-1]["content"]
-
-
-def test_openai_provider_strips_dsml_from_history_and_final_text():
-    config = AIConfig(
-        provider="openai",
-        api_key="sb-test-key",
-        model="deepseek/deepseek-v4.1-flash:free",
-        base_url="https://api.sandbase.ai/v1",
-    )
-    provider = OpenAICompatProvider(config)
-    history = [
-        {
-            "role": "assistant",
-            "content": '<|DSML| calls><|DSML| invoke name="list_dir"></|DSML| invoke></|DSML| calls>',
-        },
-        {"role": "assistant", "content": "Обычный ответ."},
-    ]
-    messages = provider._build_messages("Ты Ладомир.", history, "Продолжай.")
-
-    assistant_contents = [m["content"] for m in messages if m["role"] == "assistant"]
-    assert assistant_contents == ["Обычный ответ."]
-    assert all("DSML" not in m["content"] for m in messages)
-
-    assert strip_dsml_markup("Готово.<|DSML| calls>мусор</|DSML| calls>") == "Готово."

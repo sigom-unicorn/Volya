@@ -3,28 +3,23 @@
 """
 
 import gc
-from pathlib import Path
 import tempfile
-import pytest
+from unittest.mock import patch
 
-from portal_volya.core.crypto import KeyPair
-from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
 from portal_volya.core.models import FlowKind, DropKind, QuestFlow
+from portal_volya.eira import EiraReply
 from portal_volya.node import VolyaNode
-from portal_volya.storage.dag_store import DagStore
 
 
-def test_quest_flow_storage_and_defaults():
+def test_quest_flow_storage_and_node_drop_operations():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-        db_path = Path(tmp_dir) / "dag.rocksdb"
-        store = DagStore(db_path=db_path)
-        store.ensure_genesis_tree()
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        store = node.dag_store
 
-        # 1. Запрос потоков для квеста «Воля» — изначально список пуст
-        flows = store.get_quest_flows("quest-volya-root")
-        assert len(flows) == 0
+        # 1. Изначально потоков у квеста «Воля» нет
+        assert len(store.get_quest_flows("quest-volya-root")) == 0
 
-        # 2. Создание нового диалога
+        # 2. Прямая запись и чтение QuestFlow
         new_flow = QuestFlow(
             id="flow-test-dialogue-1",
             quest_id="quest-volya-root",
@@ -41,31 +36,15 @@ def test_quest_flow_storage_and_defaults():
         assert loaded is not None
         assert loaded.title == "Диалог с Эйрой о ладах"
         assert loaded.kind == FlowKind.DIALOGUE
+        assert len(store.get_quest_flows("quest-volya-root")) == 1
 
-        all_q_flows = store.get_quest_flows("quest-volya-root")
-        assert len(all_q_flows) == 1
-
-        # 3. Проверка get_quest_players — Эйра всегда первая!
-        players = store.get_quest_players("quest-volya-root")
-        assert len(players) >= 1
-        assert players[0].username == "Эйра"
-
-        store.close()
-        del store
-        gc.collect()
-
-
-def test_node_flow_and_drop_operations():
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
-
-        # 1. Список игроков квеста
+        # 3. Игроки квеста: Эйра всегда первая
         players = node.get_quest_players("quest-volya-root")
         assert len(players) >= 1
         assert players[0].username == "Эйра"
         eira_pk = players[0].pubkey
 
-        # 2. Создание нового диалога с Эйрой
+        # 4. Создание диалога с Эйрой
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
             kind=FlowKind.DIALOGUE,
@@ -76,20 +55,22 @@ def test_node_flow_and_drop_operations():
         assert flow.title == "Диалог о совести"
         assert flow.kind == FlowKind.DIALOGUE
 
-        # 3. Отправка капли в поток сотворчества
-        user_drop, eira_drop = node.post_flow_drop(
-            quest_id="quest-volya-root",
-            flow_id=flow.id,
-            content="Здравствуй, Эйра! Каковы лады нашего диалога?",
-            kind=DropKind.TEXT,
-        )
+        # 5. Отправка капли в поток и отклик Эйры (офлайн-мок)
+        mock_reply = EiraReply(text="Лад — это согласие по душе каждого участника.", tools_called=[])
+        with patch.object(node.eira, "generate_reply", return_value=mock_reply):
+            user_drop, eira_drop = node.post_flow_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                content="Здравствуй, Эйра! Каковы лады нашего диалога?",
+                kind=DropKind.TEXT,
+            )
         assert user_drop is not None
         assert user_drop.content == "Здравствуй, Эйра! Каковы лады нашего диалога?"
         assert user_drop.author_pubkey == node.identity.pubkey
         assert eira_drop is not None
         assert eira_drop.author_name == "Эйра"
 
-        # 4. Проверка извлечения доступных капель потока
+        # 6. Извлечение доступных капель потока
         drops = node.get_accessible_drops(flow.id)
         assert len(drops) == 2
         assert drops[0].author_name == node.identity.username
