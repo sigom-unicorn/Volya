@@ -108,8 +108,6 @@ def build_ladomir_system_prompt(
     consciousness_lines = build_ai_consciousness_prompt_section(
         store=store,
         player_name="Ладомир",
-        incoming_message=incoming_message,
-        interlocutor_pubkey=interlocutor_pubkey,
     )
     if consciousness_lines:
         lines.extend(consciousness_lines)

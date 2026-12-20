@@ -145,7 +145,7 @@ def test_ladomir_player_selects_sandbase_provider(monkeypatch):
     assert player.provider_name == "openai"
     assert player.api_key == "sb-test-key"
     assert player.model == "deepseek/deepseek-v4.1-flash:free"
-    assert len(player.tools.as_list()) == 11
+    assert len(player.tools.as_list()) == 12
 
 
 def test_callable_to_openai_tool_schema():
@@ -162,6 +162,11 @@ def test_callable_to_openai_tool_schema():
     assert "anyOf" in params["properties"]["tags"]
     assert params["properties"]["limit"]["type"] == "integer"
     assert "ОБЯЗАТЕЛЬНЫЙ" in params["properties"]["tags"]["description"]
+
+    update_schema = schemas["update_ai_consciousness"]
+    update_params = update_schema["function"]["parameters"]
+    assert update_params["required"] == ["fact_id", "content"]
+    assert "tags" not in update_params["properties"]
 
     view_schema = schemas["capture_portal_view"]
     view_params = view_schema["function"]["parameters"]
@@ -491,6 +496,7 @@ def test_openai_provider_empty_final_reply_reports_tool_progress():
         ),
         _make_response(content="", prompt_tokens=120, completion_tokens=0),
         _make_response(content="", prompt_tokens=120, completion_tokens=0),
+        _make_response(content="", prompt_tokens=120, completion_tokens=0),
     ])
 
     def executor(name, args):
@@ -516,4 +522,125 @@ def test_openai_provider_empty_final_reply_reports_tool_progress():
     assert result.timed_out is False
     assert result.tools_called == ["edit_file"]
     assert len(result.tool_events) == 1
-    assert len(result.llm_calls) == 3
+    assert len(result.llm_calls) == 4
+    assert result.llm_calls[-1]["stage"] == "finalize"
+
+
+def test_openai_provider_followup_leaked_dsml_not_shown(monkeypatch):
+    """DSML, утёкшая на follow-up после лимита раундов, не попадает в текст капли."""
+    import portal_volya.ai_core.llm as llm_module
+
+    def read_file(path: str, start_line: int = 1, end_line: int = 10) -> str:
+        """Чтение файла.
+
+        Args:
+            path: Путь к файлу (ОБЯЗАТЕЛЬНЫЙ).
+            start_line: Начальная строка (НЕОБЯЗАТЕЛЬНЫЙ).
+            end_line: Конечная строка (НЕОБЯЗАТЕЛЬНЫЙ).
+        """
+        return f"{path}:{start_line}-{end_line}"
+
+    config = AIConfig(
+        provider="openai",
+        api_key="sb-test-key",
+        model="deepseek/deepseek-v4.1-flash:free",
+        base_url="https://api.sandbase.ai/v1",
+    )
+    provider = OpenAICompatProvider(config)
+    provider._client = FakeClient([
+        _make_response(
+            tool_calls=[_make_tool_call(
+                "call_1", "read_file",
+                {"path": "portal_volya/ui_desktop/quest_tree.py", "start_line": 1, "end_line": 20},
+            )],
+            prompt_tokens=100, completion_tokens=10, finish_reason="tool_calls",
+        ),
+        _make_response(
+            tool_calls=[_make_tool_call(
+                "call_2", "read_file",
+                {"path": "portal_volya/ui_desktop/quest_tree.py", "start_line": 350, "end_line": 440},
+            )],
+            prompt_tokens=150, completion_tokens=12, finish_reason="tool_calls",
+        ),
+        _make_response(
+            content=(
+                "\n<｜DSML｜ calls>\n"
+                '<｜DSML｜ invoke name="read_file">\n'
+                '<｜DSML｜ parameter name="path" string="true">portal_volya/ui_desktop/quest_tree.py</｜DSML｜ parameter>\n'
+                "</｜DSML｜ invoke>\n"
+                "</｜DSML｜ calls>"
+            ),
+            prompt_tokens=200, completion_tokens=30,
+        ),
+        _make_response(content="", prompt_tokens=200, completion_tokens=0),
+    ])
+    monkeypatch.setattr(llm_module, "MAX_TOOL_ROUNDS", 2)
+
+    result = provider.generate_with_tools(
+        system_instruction="Ты Ладомир.",
+        user_message="Расширь поток.",
+        tools=[read_file],
+        tool_executor=lambda name, args: read_file(**args),
+        player_name="Ладомир",
+        temperature=0.2,
+        followup_prompt="Сформулируй ответ Сигу.",
+    )
+
+    assert result.error is None
+    assert result.timed_out is False
+    assert "DSML" not in result.text
+    assert "не вернуло итоговый текст ответа" in result.text
+    assert "read_file" in result.text
+    assert result.tools_called == ["read_file", "read_file"]
+    assert len(result.llm_calls) == 4
+    assert result.llm_calls[-2]["stage"] == "followup"
+    assert result.llm_calls[-1]["stage"] == "finalize"
+
+
+def test_openai_provider_finalize_retry_recovers_empty_followup():
+    """Если follow-up вернул пустой текст, компактный финальный запрос всё равно даёт ответ."""
+    def search_codebase(query: str) -> str:
+        """Поиск по коду.
+
+        Args:
+            query: Строка поиска (ОБЯЗАТЕЛЬНЫЙ).
+        """
+        return f"portal_volya/ui_desktop/flow_stream_view.py:1: {query}"
+
+    config = AIConfig(
+        provider="openai",
+        api_key="sb-test-key",
+        model="deepseek/deepseek-v4.1-flash:free",
+        base_url="https://api.sandbase.ai/v1",
+    )
+    provider = OpenAICompatProvider(config)
+    provider._client = FakeClient([
+        _make_response(
+            tool_calls=[_make_tool_call("call_1", "search_codebase", {"query": "flow"})],
+            prompt_tokens=100, completion_tokens=10, finish_reason="tool_calls",
+        ),
+        _make_response(content="", prompt_tokens=120, completion_tokens=0),
+        _make_response(content="", prompt_tokens=120, completion_tokens=0),
+        _make_response(
+            content="Поток расширен и отцентрован: правки внесены в flow_stream_view.py.",
+            prompt_tokens=150, completion_tokens=20,
+        ),
+    ])
+
+    result = provider.generate_with_tools(
+        system_instruction="Ты Ладомир.",
+        user_message="Расширь поток и отцентруй по окну.",
+        tools=[search_codebase],
+        tool_executor=lambda name, args: search_codebase(**args),
+        player_name="Ладомир",
+        temperature=0.2,
+        followup_prompt="Сформулируй ответ Сигу.",
+    )
+
+    assert result.text.startswith("Поток расширен и отцентрован")
+    assert "не вернуло итоговый текст" not in result.text
+    assert result.error is None
+    assert result.llm_calls[-1]["stage"] == "finalize"
+    finalize_call = provider._client.completions.calls[-1]
+    assert [m["role"] for m in finalize_call["messages"]] == ["system", "user"]
+    assert "search_codebase" in finalize_call["messages"][1]["content"]

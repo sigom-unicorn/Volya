@@ -582,6 +582,36 @@ class OpenAICompatProvider(BaseLLMProvider):
         return self.client.chat.completions.create(**kwargs)
 
     @staticmethod
+    def _build_finalize_messages(
+        system_instruction: str,
+        user_message: str,
+        tool_events: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        lines: List[str] = []
+        for idx, event in enumerate(tool_events, 1):
+            name = event.get("name", "инструмент")
+            arguments = event.get("arguments")
+            if isinstance(arguments, dict):
+                args_text = json.dumps(arguments, ensure_ascii=False, default=str)
+            else:
+                args_text = str(event.get("arguments_raw") or "{}")
+            preview = " ".join(str(event.get("result_preview") or "").split())
+            lines.append(f"{idx}. {name} ({args_text[:220]}): {preview[:220]}")
+        actions_text = "\n".join(lines) if lines else "Инструменты не вызывались."
+        return [
+            {"role": "system", "content": system_instruction},
+            {
+                "role": "user",
+                "content": (
+                    f"Запрос соратника:\n{user_message}\n\n"
+                    f"Уже выполненные действия:\n{actions_text}\n\n"
+                    "На основе этих действий дай итоговый ответ соратнику: кратко, по существу, на русском языке, "
+                    "без вызовов инструментов и служебной разметки."
+                ),
+            },
+        ]
+
+    @staticmethod
     def _extract_choice_text(response: Any) -> str:
         choices = getattr(response, "choices", None) or []
         if not choices:
@@ -590,6 +620,12 @@ class OpenAICompatProvider(BaseLLMProvider):
         if message is None:
             return ""
         return _content_to_text(getattr(message, "content", None))
+
+    @staticmethod
+    def _clean_model_text(text: str) -> str:
+        if not text:
+            return ""
+        return strip_dsml_markup(text) if has_dsml_markup(text) else text
 
     @staticmethod
     def _extract_usage_info(response: Any) -> tuple[int, int, int]:
@@ -877,7 +913,39 @@ class OpenAICompatProvider(BaseLLMProvider):
                     response=response,
                 ))
                 raw_response = response
-                final_text = self._extract_choice_text(response)
+                final_text = self._clean_model_text(self._extract_choice_text(response))
+
+        if not final_text and not error_message and (tools_called or saw_malformed_dsml):
+            finalize_messages = self._build_finalize_messages(
+                system_instruction, user_message, tool_events,
+            )
+            call_timestamp = _now_iso()
+            call_started = time.perf_counter()
+            try:
+                response = self._create_completion(finalize_messages, None, temperature)
+            except Exception as exc:
+                call_duration = time.perf_counter() - call_started
+                timed_out = is_timeout_error(exc)
+                error_message = str(exc) or type(exc).__name__
+                llm_calls.append(self._make_call_record(
+                    stage="finalize",
+                    round_num=rounds,
+                    timestamp=call_timestamp,
+                    duration=call_duration,
+                    status="timeout" if timed_out else "error",
+                    error=error_message,
+                ))
+            else:
+                call_duration = time.perf_counter() - call_started
+                llm_calls.append(self._make_call_record(
+                    stage="finalize",
+                    round_num=rounds,
+                    timestamp=call_timestamp,
+                    duration=call_duration,
+                    response=response,
+                ))
+                raw_response = response
+                final_text = self._clean_model_text(self._extract_choice_text(response))
 
         vision_attempted = False
         vision_succeeded = True
@@ -920,7 +988,7 @@ class OpenAICompatProvider(BaseLLMProvider):
                         duration=call_duration,
                         response=vision_response,
                     ))
-                    vision_text = self._extract_choice_text(vision_response)
+                    vision_text = self._clean_model_text(self._extract_choice_text(vision_response))
                     if vision_text:
                         final_text = vision_text
                         raw_response = vision_response
@@ -979,7 +1047,7 @@ class OpenAICompatProvider(BaseLLMProvider):
             None,
             temperature,
         )
-        return self._extract_choice_text(response).strip()
+        return self._clean_model_text(self._extract_choice_text(response)).strip()
 
 
 def create_provider(config: AIConfig) -> BaseLLMProvider:

@@ -65,7 +65,7 @@ __all__ = [
     "ed25519_pub_to_x25519",
     "ed25519_seed_to_x25519_private",
     "ENCRYPTED_PREFIX",
-    # Первородные семена и ступени
+    # Первородные семена и уровни совести
     "CANONICAL_LADDER",
     "CANONICAL_CONSCIENCE_LADDER",
     "get_step_definition",

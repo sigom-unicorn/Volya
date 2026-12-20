@@ -136,7 +136,7 @@ class EiraTools(AIConsciousnessTools):
         if quest.kon.roles:
             lines.append("\nРоли квеста и их задачи:")
             for r in quest.kon.roles:
-                lines.append(f"• Роль: «{r.title}» (Ступень: {r.step.value})")
+                lines.append(f"• Роль: «{r.title}» (Уровень: {r.step.value})")
                 if r.responsibility:
                     lines.append(f"  Ответственность: {r.responsibility}")
                 for idx, t in enumerate(r.tasks, 1):
@@ -287,6 +287,7 @@ class EiraTools(AIConsciousnessTools):
             self.list_all_concepts,
             self.read_ai_consciousness,
             self.write_ai_consciousness,
+            self.update_ai_consciousness,
             self.read_ai_subconscious,
             self.write_ai_subconscious,
             self.capture_portal_view,
@@ -302,6 +303,7 @@ class EiraTools(AIConsciousnessTools):
             "list_all_concepts": self.list_all_concepts,
             "read_ai_consciousness": self.read_ai_consciousness,
             "write_ai_consciousness": self.write_ai_consciousness,
+            "update_ai_consciousness": self.update_ai_consciousness,
             "read_ai_subconscious": self.read_ai_subconscious,
             "write_ai_subconscious": self.write_ai_subconscious,
             "capture_portal_view": self.capture_portal_view,

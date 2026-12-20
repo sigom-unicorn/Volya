@@ -89,8 +89,6 @@ def build_eira_system_prompt(
     lines.extend(build_ai_consciousness_prompt_section(
         store=store,
         player_name="Эйра",
-        incoming_message=incoming_message,
-        interlocutor_pubkey=interlocutor_pubkey,
     ))
 
     # 1.2 Подсознание и глубинные озарения Эйры (ai_subconscious)
@@ -200,7 +198,7 @@ def build_eira_system_prompt(
         lines.append("В данный момент активные задачи ролей не определены.")
     else:
         for q_title, role in eira_roles:
-            lines.append(f"• Квест: «{q_title}» | Роль: «{role.title}» (Ступень Кона: {role.step.value})")
+            lines.append(f"• Квест: «{q_title}» | Роль: «{role.title}» (Уровень Кона: {role.step.value})")
             if role.responsibility:
                 lines.append(f"  Ответственность: {role.responsibility}")
             if not role.tasks:

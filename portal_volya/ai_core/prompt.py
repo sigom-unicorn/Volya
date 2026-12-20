@@ -6,13 +6,6 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
-STOPWORDS = {
-    "что", "как", "это", "где", "для", "или", "все", "всё", "без", "при",
-    "так", "чем", "кто", "про", "под", "над", "такое", "такой", "расскажи",
-    "скажи", "помнишь", "знаешь", "тебя", "меня", "быть", "есть", "было",
-    "когда", "если", "почему", "зачем", "куда", "откуда", "хочу", "давай",
-}
-
 
 def _get_player_genitive(player_name: str) -> str:
     """Возвращает имя в родительном падеже (верхний регистр) для заголовков памяти."""
@@ -26,10 +19,8 @@ def _get_player_genitive(player_name: str) -> str:
 def build_ai_consciousness_prompt_section(
     store: Any,
     player_name: str,
-    incoming_message: Optional[str] = None,
-    interlocutor_pubkey: Optional[str] = None,
 ) -> list[str]:
-    """Формирование блока Сознания (ai_consciousness) с активным праймингом/резонансом."""
+    """Формирование блока Сознания (ai_consciousness): только облако тегов и правила работы с ним."""
     if not store or not hasattr(store, "get_player_by_name_or_pubkey"):
         return []
 
@@ -38,57 +29,24 @@ def build_ai_consciousness_prompt_section(
         return []
 
     genitive = _get_player_genitive(player_name)
+    all_tags = sorted({tag for fact in player.ai_consciousness for tag in fact.tags if tag})
     lines: list[str] = [
         f"=== СОЗНАНИЕ И КРИСТАЛЬНЫЕ ЗНАНИЯ {genitive} (AI_CONSCIOUSNESS) ===",
         (
             f"В твоём Сознании запечатлено {len(player.ai_consciousness)} кристальных фактов Манифеста Воли, "
             f"архитектуры Портала, личностей соратников и ключевых вех, индексированных по хэштегам."
         ),
+        "ОБЛАКО ВСЕХ ТЕГОВ ТВОЕГО СОЗНАНИЯ (только теги, без содержимого кристаллов):",
+        " ".join(all_tags),
+        "",
+        "ПРАВИЛА РАБОТЫ С СОЗНАНИЕМ:",
+        "- Перед ответом на вопрос о Портале Воли, Манифесте, архитектуре, соратниках или каноне, а также ПЕРЕД любым исследованием или правкой кода Портала сначала выбери в облаке теги по смыслу и вызови инструмент `read_ai_consciousness` с этими тегами. Там закреплена карта ключевых компонентов и модулей; только после чтения Сознания переходи к `search_codebase`, `list_dir`, `read_file` и другим действиям.",
+        "- Поиск в Сознании идёт только по точному совпадению тегов; слова из текста кристаллов для поиска не используются.",
+        "- Если подходящих тегов в облаке нет — не вызывай поиск и не выдумывай факты.",
+        "- Новый кристалл: выбери новый уникальный полный набор тегов и вызови `write_ai_consciousness`. Если инструмент сообщит, что набор уже занят, не создавай дубль — прочитай существующий кристалл и при необходимости обнови его.",
+        "- Изменение существующего кристалла: сначала прочитай его через `read_ai_consciousness`, получи полный ID и вызови `update_ai_consciousness` с этим ID и полным обновлённым текстом. Меняется только текст, теги не изменяются; для другого набора тегов создай новый кристалл.",
+        "- Одинаковый полный набор тегов = один кристалл; отдельные теги могут повторяться у разных кристаллов.\n",
     ]
-
-    active_facts = []
-    if incoming_message and incoming_message.strip():
-        clean_msg = (
-            incoming_message.replace("?", " ")
-            .replace("!", " ")
-            .replace(".", " ")
-            .replace(",", " ")
-            .replace(":", " ")
-            .replace(";", " ")
-        )
-        words = clean_msg.split()
-        candidate_tags = [
-            w.strip() for w in words
-            if len(w.strip()) >= 3 and w.strip().lower() not in STOPWORDS
-        ]
-        if candidate_tags:
-            active_facts = store.search_ai_consciousness(player_name, tags=" ".join(candidate_tags), limit=3)
-
-    if interlocutor_pubkey and hasattr(store, "get_player"):
-        interlocutor = store.get_player(interlocutor_pubkey)
-        if interlocutor:
-            int_facts = store.search_ai_consciousness(player_name, tags=interlocutor.username, limit=1)
-            for f in int_facts:
-                if f not in active_facts:
-                    active_facts.append(f)
-
-    if active_facts:
-        lines.append("Активные кристаллы Сознания, всплывшие в ответ на текущее обращение:")
-        for f in active_facts:
-            tags_str = f" [{', '.join(f.tags)}]" if f.tags else ""
-            lines.append(f"•{tags_str} {f.content}")
-    else:
-        key_facts = store.search_ai_consciousness(player_name, tags="#лад #сиг #воля #архитектура", limit=3)
-        if key_facts:
-            lines.append("Опорные кристаллы Сознания (канон, братство и основа Портала):")
-            for f in key_facts:
-                tags_str = f" [{', '.join(f.tags)}]" if f.tags else ""
-                lines.append(f"•{tags_str} {f.content}")
-
-    lines.append(
-        "Для точного поиска сведений о соратниках, архитектуре Портала и Манифесте по хэштегам "
-        "используй инструмент `read_ai_consciousness`, а для фиксации новых знаний — `write_ai_consciousness`.\n"
-    )
     return lines
 
 

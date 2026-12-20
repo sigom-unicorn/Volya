@@ -269,6 +269,7 @@ def test_tools_passport_docstrings():
         EiraTools.get_player_info,
         EiraTools.read_ai_consciousness,
         EiraTools.write_ai_consciousness,
+        EiraTools.update_ai_consciousness,
         EiraTools.read_ai_subconscious,
         EiraTools.write_ai_subconscious,
         EiraTools.list_tree_branches,

@@ -172,7 +172,8 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
     """
     Проверка Сознания (ai_consciousness) в системном промпте:
     - Блок Сознания с количеством кристальных фактов Манифеста;
-    - Автоматический прайминг по входящему сообщению (Лад, артефакт, RocksDB);
+    - Облако всех уникальных тегов без содержимого кристаллов;
+    - Отсутствие автоматического прайминга по словам входящего сообщения;
     - Инструкции по вызову read/write_ai_consciousness.
     """
     store, key_sigom, _, key_eira = temp_store_with_genesis
@@ -188,11 +189,15 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
 
     assert "=== СОЗНАНИЕ И КРИСТАЛЬНЫЕ ЗНАНИЯ ЭЙРЫ (AI_CONSCIOUSNESS) ===" in prompt_lad
     assert f"В твоём Сознании запечатлено {len(store.get_player(key_eira.public_hex).ai_consciousness)} кристальных фактов Манифеста Воли" in prompt_lad
-    assert "Активные кристаллы Сознания, всплывшие в ответ на текущее обращение:" in prompt_lad
-    assert "Ладомир (Лад)" in prompt_lad
-    assert "Архитектор Портала Воли" in prompt_lad
+    assert "ОБЛАКО ВСЕХ ТЕГОВ ТВОЕГО СОЗНАНИЯ (только теги, без содержимого кристаллов):" in prompt_lad
+    assert "#лад" in prompt_lad
+    assert "#манифест" in prompt_lad
+    assert "Активные кристаллы Сознания" not in prompt_lad
+    assert "Опорные кристаллы Сознания" not in prompt_lad
+    assert "Архитектор Портала Воли, соавтор корневого квеста" not in prompt_lad
     assert "read_ai_consciousness" in prompt_lad
     assert "write_ai_consciousness" in prompt_lad
+    assert "update_ai_consciousness" in prompt_lad
 
     prompt_art = build_eira_system_prompt(
         store=store,
@@ -202,8 +207,8 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
         incoming_message="расскажи что такое артефакт в экономике Воли?",
         now=datetime(2026, 10, 18, 12, 0, 0),
     )
-    assert "Плоды Души мастера" in prompt_art
-    assert "Ресурсы" in prompt_art
+    assert "#артефакты" in prompt_art
+    assert "Плоды Души мастера" not in prompt_art
 
     prompt_tech = build_eira_system_prompt(
         store=store,
@@ -213,6 +218,5 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
         incoming_message="как устроена база данных RocksDB и полотно Living Canvas в Портале?",
         now=datetime(2026, 10, 18, 12, 0, 0),
     )
-    assert "RocksDB" in prompt_tech
-    assert "Merkle DAG" in prompt_tech
-    assert "Local-First" in prompt_tech
+    assert "#rocksdb" in prompt_tech
+    assert "суверенным локальным узлом" not in prompt_tech

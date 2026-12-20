@@ -100,7 +100,7 @@ def test_ladomir_tools_passport_docstrings():
     """
     tools = LadomirTools()
     all_tools = tools.as_list()
-    assert len(all_tools) == 11
+    assert len(all_tools) == 12
 
     required_sections = [
         "УСЛОВИЯ ПРИМЕНЕНИЯ:",
@@ -171,9 +171,9 @@ def test_ladomir_consciousness_and_subconscious_tools(temp_store_with_genesis):
 
 def test_ladomir_prompt_consciousness_and_subconscious(temp_store_with_genesis):
     """
-    Проверка автоматической интеграции Сознания и Подсознания в системный контекст Ладомира:
-    1. Наличие заголовка Сознания;
-    2. Автоматический прайминг фактов по ключевым словам входящего сообщения;
+    Проверка интеграции Сознания и Подсознания в системный контекст Ладомира:
+    1. Наличие заголовка Сознания и облака всех тегов без содержимого кристаллов;
+    2. Отсутствие автоматического прайминга фактов по словам входящего сообщения;
     3. Наличие блока Подсознания и ассоциативного резонанса векторов;
     4. Указание на инструменты read_ai_consciousness и read_ai_subconscious.
     """
@@ -196,17 +196,104 @@ def test_ladomir_prompt_consciousness_and_subconscious(temp_store_with_genesis):
 
     assert "=== СОЗНАНИЕ И КРИСТАЛЬНЫЕ ЗНАНИЯ ЛАДОМИРА (AI_CONSCIOUSNESS) ===" in prompt
     assert "В твоём Сознании запечатлено 30 кристальных фактов" in prompt
+    assert "ОБЛАКО ВСЕХ ТЕГОВ ТВОЕГО СОЗНАНИЯ (только теги, без содержимого кристаллов):" in prompt
+    assert "#архитектура" in prompt
+    assert "#манифест" in prompt
+    assert "Активные кристаллы Сознания" not in prompt
+    assert "Опорные кристаллы Сознания" not in prompt
+    assert "Десктопное приложение Портала Воли является суверенным локальным узлом" not in prompt
+
     assert "=== ПОДСОЗНАНИЕ И ГЛУБИННЫЕ ОЗАРЕНИЯ ЛАДОМИРА (AI_SUBCONSCIOUS) ===" in prompt
     assert "=== АССОЦИАТИВНЫЙ РЕЗОНАНС ИЗ ПОДСОЗНАНИЯ ЛАДОМИРА ===" in prompt
 
-    assert "Активные кристаллы Сознания, всплывшие в ответ на текущее обращение:" in prompt
     assert "Живой Мост между Antigravity и Порталом" in prompt
     assert "[Смысловое сродство:" in prompt
 
     assert "read_ai_consciousness" in prompt
     assert "write_ai_consciousness" in prompt
+    assert "update_ai_consciousness" in prompt
     assert "read_ai_subconscious" in prompt
     assert "write_ai_subconscious" in prompt
+
+
+def test_ladomir_consciousness_create_update_and_tag_search(temp_store_with_genesis):
+    """
+    Проверка раздельных операций с Сознанием:
+    1. Новый полный набор тегов создаёт кристалл;
+    2. Создание с тем же набором в другом порядке/регистре возвращает ошибку с ID существующего;
+    3. update_ai_consciousness обновляет только текст конкретного кристалла по ID, сохраняя ID, теги и количество;
+    4. Поиск по тегам возвращает полный ID, а по слову из content — не находит;
+    5. Новый набор тегов позволяет создать отдельный кристалл.
+    """
+    store, _, key_ladomir, _ = temp_store_with_genesis
+    tools = LadomirTools(store=store)
+    initial_count = len(store.get_player(key_ladomir.public_hex).ai_consciousness)
+
+    first = tools.write_ai_consciousness(
+        content="Первый кристалл про квантовый_маяк.",
+        tags=["#эксперимент", "#уникальный_набор"],
+    )
+    assert "успешно запечатлено" in first
+
+    lad = store.get_player(key_ladomir.public_hex)
+    assert len(lad.ai_consciousness) == initial_count + 1
+    created_id = lad.ai_consciousness[-1].id
+    assert created_id in first
+
+    duplicate = tools.write_ai_consciousness(
+        content="Дубликат с тем же набором тегов.",
+        tags="#УНИКАЛЬНЫЙ_НАБОР #эксперимент",
+    )
+    assert "уже существует" in duplicate
+    assert created_id in duplicate
+
+    lad = store.get_player(key_ladomir.public_hex)
+    assert len(lad.ai_consciousness) == initial_count + 1
+    same = next(f for f in lad.ai_consciousness if f.id == created_id)
+    assert same.content == "Первый кристалл про квантовый_маяк."
+
+    found = tools.read_ai_consciousness(tags="#уникальный_набор")
+    assert "Первый кристалл про квантовый_маяк." in found
+    assert f"[ID: {created_id}]" in found
+
+    updated = tools.update_ai_consciousness(
+        fact_id=created_id,
+        content="Обновлённый кристалл про квантовый_маяк.",
+    )
+    assert "успешно обновлён" in updated
+    assert created_id in updated
+
+    lad = store.get_player(key_ladomir.public_hex)
+    assert len(lad.ai_consciousness) == initial_count + 1
+    same = next(f for f in lad.ai_consciousness if f.id == created_id)
+    assert same.content == "Обновлённый кристалл про квантовый_маяк."
+    assert set(same.tags) == {"#эксперимент", "#уникальный_набор"}
+
+    second = tools.write_ai_consciousness(
+        content="Второй кристалл про другой факт.",
+        tags="#эксперимент #уникальный_набор #дополнительно",
+    )
+    assert "успешно запечатлено" in second
+
+    lad = store.get_player(key_ladomir.public_hex)
+    assert len(lad.ai_consciousness) == initial_count + 2
+
+    found_by_word = tools.read_ai_consciousness(tags="#квантовый_маяк")
+    assert "ничего не найдено" in found_by_word
+
+    found_by_tag = tools.read_ai_consciousness(tags="#уникальный_набор")
+    assert "Обновлённый кристалл про квантовый_маяк." in found_by_tag
+    assert "Второй кристалл про другой факт." in found_by_tag
+
+    second_id = next(
+        f.id for f in store.get_player(key_ladomir.public_hex).ai_consciousness
+        if f.content == "Второй кристалл про другой факт."
+    )
+    dispatch_update = tools.execute_tool(
+        "update_ai_consciousness",
+        {"fact_id": second_id, "content": "Второй кристалл обновлён через dispatch."},
+    )
+    assert "успешно обновлён" in dispatch_update
 
 
 def test_wrap_tools_with_status(temp_project: Path):

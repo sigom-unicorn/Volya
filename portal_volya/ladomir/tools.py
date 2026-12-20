@@ -8,6 +8,7 @@
 Каждый инструмент снабжён полным Каноническим Паспортом (назначение, условия применения, параметры, результат).
 """
 
+import locale
 import os
 from pathlib import Path
 import re
@@ -251,6 +252,18 @@ class LadomirTools(AIConsciousnessTools):
         except Exception as exc:
             return f"Ошибка при поиске «{query}»: {exc}"
 
+    @staticmethod
+    def _decode_command_output(raw: Optional[bytes]) -> str:
+        if not raw:
+            return ""
+        encodings = ["utf-8", locale.getpreferredencoding(False), "cp1251", "cp866"]
+        for enc in encodings:
+            try:
+                return raw.decode(enc)
+            except (UnicodeDecodeError, LookupError):
+                continue
+        return raw.decode("utf-8", errors="replace")
+
     def run_command(self, command: str, timeout_seconds: int = 60) -> str:
         """Выполнение терминальной команды в изолированном окружении проекта (pytest, git, python).
 
@@ -273,11 +286,10 @@ class LadomirTools(AIConsciousnessTools):
                 shell=True,
                 cwd=str(self.project_root),
                 capture_output=True,
-                text=True,
                 timeout=timeout_seconds,
             )
-            out = proc.stdout.strip()
-            err = proc.stderr.strip()
+            out = self._decode_command_output(proc.stdout).strip()
+            err = self._decode_command_output(proc.stderr).strip()
             res_lines = [f"[Return code: {proc.returncode}]"]
             if out:
                 res_lines.append("=== STDOUT ===")
@@ -329,6 +341,7 @@ class LadomirTools(AIConsciousnessTools):
             self.launch_preview_portal,
             self.read_ai_consciousness,
             self.write_ai_consciousness,
+            self.update_ai_consciousness,
             self.read_ai_subconscious,
             self.write_ai_subconscious,
         ]
@@ -345,6 +358,7 @@ class LadomirTools(AIConsciousnessTools):
             "launch_preview_portal": self.launch_preview_portal,
             "read_ai_consciousness": self.read_ai_consciousness,
             "write_ai_consciousness": self.write_ai_consciousness,
+            "update_ai_consciousness": self.update_ai_consciousness,
             "read_ai_subconscious": self.read_ai_subconscious,
             "write_ai_subconscious": self.write_ai_subconscious,
         }

@@ -239,7 +239,7 @@ class PlayerProfileModal(QDialog):
         card_layout.addWidget(chalice_frame)
 
         # 3. Роли в квестах
-        card_layout.addWidget(QLabel("🌿 Ступени и роли в Вольном Древе:"))
+        card_layout.addWidget(QLabel("🌿 Уровни и роли в Вольном Древе:"))
         self.roles_scroll = QScrollArea()
         self.roles_scroll.setWidgetResizable(True)
         self.roles_scroll.setFixedHeight(85)

@@ -704,24 +704,39 @@ class DagStore:
         content: str,
         tags: list[str] | str = "",
         created_at: Optional[str] = None,
-    ) -> Optional[AIConsciousFact]:
-        """Добавление кристального факта в Сознание (ai_consciousness) игрока ИИ."""
+    ) -> tuple[str, Optional[AIConsciousFact]]:
+        """
+        Создание нового кристального факта Сознания.
+
+        Полный нормализованный набор тегов уникален: если он уже занят другим кристаллом,
+        возвращает ("exists", существующий_факт) без изменения Сознания.
+        Статусы: "created", "exists", "error".
+        """
         player = self.get_player_by_name_or_pubkey(name_or_pubkey)
         if not player:
-            return None
+            return "error", None
 
         if player.ai_consciousness is None:
             if player.username in ("Эйра", "Ладомир") or "ии" in player.bio.lower():
                 player.ai_consciousness = []
             else:
-                return None
+                return "error", None
 
         clean_content = content.strip()
         if not clean_content:
-            return None
+            return "error", None
+
+        tag_list = self._normalize_tags(tags)
+        if not tag_list:
+            return "error", None
+
+        tag_set = frozenset(tag_list)
+        for existing in player.ai_consciousness:
+            existing_tag_set = frozenset(self._normalize_tags(existing.tags))
+            if existing_tag_set == tag_set:
+                return "exists", existing
 
         now = created_at or datetime.now(timezone.utc).isoformat()
-        tag_list = self._normalize_tags(tags)
         fact_id = hash_canonical({"content": clean_content, "tags": tag_list, "created_at": now})
 
         fact = AIConsciousFact(
@@ -732,7 +747,36 @@ class DagStore:
         )
         player.ai_consciousness.append(fact)
         self.save_player(player)
-        return fact
+        return "created", fact
+
+    def update_ai_conscious_fact(
+        self,
+        name_or_pubkey: str,
+        fact_id: str,
+        content: str,
+    ) -> tuple[str, Optional[AIConsciousFact]]:
+        """
+        Обновление текста существующего кристалла Сознания по id.
+
+        Меняется только content; id, теги и created_at сохраняются.
+        Статусы: "updated", "not_found", "error".
+        """
+        player = self.get_player_by_name_or_pubkey(name_or_pubkey)
+        if not player or not player.ai_consciousness:
+            return "not_found", None
+
+        clean_content = content.strip()
+        if not clean_content:
+            return "error", None
+
+        target_id = fact_id.strip()
+        target = next((f for f in player.ai_consciousness if f.id == target_id), None)
+        if target is None:
+            return "not_found", None
+
+        target.content = clean_content
+        self.save_player(player)
+        return "updated", target
 
     def search_ai_consciousness(
         self,
@@ -741,43 +785,24 @@ class DagStore:
         limit: int = 5,
     ) -> list[AIConsciousFact]:
         """
-        Поиск фактов в Сознании игрока ИИ по совпадению хэштегов/меток.
-        Сортирует по максимальному совпадению тегов (релевантности) и свежести.
+        Поиск фактов в Сознании игрока ИИ строго по точному совпадению хэштегов/меток.
+        Ранжирует по количеству совпавших тегов, затем по свежести.
         """
         player = self.get_player_by_name_or_pubkey(name_or_pubkey)
         if not player or not player.ai_consciousness:
             return []
 
-        stopwords = {
-            "что", "как", "это", "где", "для", "или", "все", "всё", "без", "при",
-            "так", "чем", "кто", "про", "под", "над", "такое", "такой", "расскажи",
-            "скажи", "помнишь", "знаешь", "тебя", "меня", "быть", "есть", "было"
-        }
-
-        raw_query_tags = [t.lstrip("#").lower() for t in self._normalize_tags(tags)]
-        query_tags_set = {t for t in raw_query_tags if t not in stopwords and len(t) >= 2}
-
-        # Если теги не переданы, возвращаем последние факты
+        query_tags_set = set(self._normalize_tags(tags))
         if not query_tags_set:
-            return sorted(player.ai_consciousness, key=lambda f: f.created_at, reverse=True)[:limit]
+            return []
 
         scored: list[tuple[AIConsciousFact, int]] = []
         for fact in player.ai_consciousness:
-            fact_tags_set = {t.lstrip("#").lower() for t in fact.tags}
-            score = 0
-
-            for qt in query_tags_set:
-                if qt in fact_tags_set:
-                    score += 10
-                elif any(qt in ft or ft in qt for ft in fact_tags_set):
-                    score += 5
-                elif qt in fact.content.lower():
-                    score += 1
-
+            fact_tags_set = set(self._normalize_tags(fact.tags))
+            score = len(query_tags_set & fact_tags_set)
             if score > 0:
                 scored.append((fact, score))
 
-        # Сортировка: сначала по величине score, затем по времени
         scored.sort(key=lambda item: (item[1], item[0].created_at), reverse=True)
         return [item[0] for item in scored[:limit]]
 
