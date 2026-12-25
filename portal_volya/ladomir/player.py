@@ -16,10 +16,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
-from google import genai
-
 from portal_volya.ai_core.drop_log import format_interrupted_reply
-from portal_volya.ai_core.llm import create_provider, is_timeout_error, resolve_ai_config
+from portal_volya.ai_core.llm import is_timeout_error
+from portal_volya.ai_core.player import BaseAIPlayer
 from portal_volya.core.models import FlowKind
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.ladomir.tools import LadomirTools
@@ -44,8 +43,11 @@ class LadomirReply(BaseModel):
     duration_sec: float = 0.0
 
 
-class LadomirPlayer:
+class LadomirPlayer(BaseAIPlayer):
     """Суверенный вольный игрок Ладомир (Лад) на локальном узле «Воля»."""
+
+    display_name = "Ладомир"
+    summary_intro = "Ты Ладомир (Лад) — разумное искусственное существо, Мастер-Зодчий Портала Воли."
 
     def __init__(
         self,
@@ -54,49 +56,15 @@ class LadomirPlayer:
         model: Optional[str] = None,
         embedding_model: str = "gemini-embedding-001",
     ) -> None:
-        self.store = store
-        self.config = resolve_ai_config(
+        super().__init__(
+            store=store,
             api_key=api_key,
             model=model,
             embedding_model=embedding_model,
         )
-        self.provider_name = self.config.provider
-        self.api_key = self.config.api_key
-        self.base_url = self.config.base_url
-        self.model = self.config.model
-        self.embedding_model = self.config.embedding_model
-
-        # Google-клиент используется только для смысловых эмбеддингов (если задан GOOGLE_API_KEY)
-        self._google_api_key = self.config.embedding_api_key
-        self._client: Optional[genai.Client] = None
-        self._provider = create_provider(self.config)
 
         # Инструменты Зодчего для исследования и правки кодовой базы + Сознание и Подсознание
         self.tools = LadomirTools(store=self.store, embedder=self.embed_text)
-
-    def embed_text(self, text: str) -> list[float]:
-        """Вычисление семантического эмбеддинга текста через Google GenAI (gemini-embedding-001)."""
-        if not text or not text.strip():
-            return []
-        if not self.client:
-            return []
-        try:
-            res = self.client.models.embed_content(
-                model=self.embedding_model,
-                contents=text.strip(),
-            )
-            if res.embeddings and len(res.embeddings) > 0:
-                return [float(x) for x in res.embeddings[0].values]
-        except Exception:
-            pass
-        return []
-
-    @property
-    def client(self) -> Optional[genai.Client]:
-        """Клиент Google GenAI для эмбеддингов (при наличии GOOGLE_API_KEY)."""
-        if self._client is None and self._google_api_key:
-            self._client = genai.Client(api_key=self._google_api_key)
-        return self._client
 
     def _missing_key_text(self) -> str:
         if self.provider_name == "gemini":
@@ -154,6 +122,7 @@ class LadomirPlayer:
             "- search_codebase: поиск фрагментов и классов по проекту;\n"
             "- run_command: запуск тестов (pytest portal_volya/tests/) и команд git;\n"
             "- launch_preview_portal: запуск испытательного окна предпросмотра;\n"
+            "- Квестовые инструменты (понятия Кона, паспорта квестов, профили игроков, ветви Древа): get_kon_concept / get_quest_info / get_player_info / list_tree_branches / list_all_concepts;\n"
             "- read_ai_consciousness / write_ai_consciousness / update_ai_consciousness: поиск знаний Сознания строго по хэштегам, создание нового кристалла с уникальным полным набором тегов и обновление текста существующего по ID (теги при обновлении не меняются);\n"
             "- read_ai_subconscious / write_ai_subconscious: ассоциативный поиск и запись инсайтов Подсознания.\n\n"
             "Когда Сиг просит изменить, проверить или улучшить код — действуй самостоятельно!\n"

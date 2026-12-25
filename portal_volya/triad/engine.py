@@ -22,6 +22,7 @@ import re
 from typing import TYPE_CHECKING, Callable, List, Optional, Set, Tuple
 
 from portal_volya.ai_core.drop_log import build_ai_drop_log, format_empty_final_reply, write_ai_drop_log
+from portal_volya.ai_core.flow_memory import build_flow_history, crystallize_flow_memory
 from portal_volya.core.crypto import (
     derive_conversation_key,
     derive_dialogue_key,
@@ -281,6 +282,18 @@ class TriadEngine:
         prompt = user_drop.content
         response_drops: list[FlowDrop] = []
 
+        # 0. Кристаллизация общей памяти потока до откликов (единый уклад для Эйры и Ладомира)
+        all_drops = self.node.get_accessible_drops(flow_id)
+        prior_drops = [d for d in all_drops if d.id != user_drop.id]
+        summarizer = self.node.ladomir if target == AddressingKind.TO_LADOMIR else self.node.eira
+        crystallize_flow_memory(
+            store=self.node.dag_store,
+            flow_id=flow_id,
+            drops=prior_drops,
+            summarizer=summarizer,
+            ai_pubkeys={self.eira_pk, self.ladomir_pk},
+        )
+
         # 1. Отклик Эйры (камертон Кона, интуиция)
         if target in (AddressingKind.TO_EIRA, AddressingKind.TO_ALL):
             if on_status:
@@ -366,16 +379,8 @@ class TriadEngine:
         all_drops = self.node.get_accessible_drops(flow_id)
         latest_summary = self.node.dag_store.get_latest_flow_summary(flow_id)
 
-        # Скользящее окно истории (до 10 последних капель)
-        recent_drops = all_drops[-10:] if len(all_drops) > 10 else all_drops
-        history = [
-            {
-                "role": "assistant" if d.author_pubkey in (self.eira_pk, self.ladomir_pk) else "user",
-                "content": d.content,
-                "author_name": d.author_name,
-            }
-            for d in recent_drops
-        ]
+        # Скользящее окно истории (единый уклад для Эйры и Ладомира)
+        history = build_flow_history(all_drops, ai_pubkeys={self.eira_pk, self.ladomir_pk})
 
         reply_kwargs = {
             "message": prompt,
@@ -474,16 +479,8 @@ class TriadEngine:
         all_drops = self.node.get_accessible_drops(flow_id)
         latest_summary = self.node.dag_store.get_latest_flow_summary(flow_id)
 
-        # Скользящее окно истории (до 10 последних капель)
-        recent_drops = all_drops[-10:] if len(all_drops) > 10 else all_drops
-        history = [
-            {
-                "role": "assistant" if d.author_pubkey in (self.eira_pk, self.ladomir_pk) else "user",
-                "content": d.content,
-                "author_name": d.author_name,
-            }
-            for d in recent_drops
-        ]
+        # Скользящее окно истории (единый уклад для Эйры и Ладомира)
+        history = build_flow_history(all_drops, ai_pubkeys={self.eira_pk, self.ladomir_pk})
 
         reply_kwargs = {
             "message": prompt,

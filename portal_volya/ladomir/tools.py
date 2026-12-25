@@ -215,7 +215,7 @@ class LadomirTools(AIConsciousnessTools):
             (сразу читай через read_file).
 
         Args:
-            query: Искомый текст, имя метода, класса или переменной (ОБЯЗАТЕЛЬНЫЙ). Например: 'def ensure_genesis_tree'.
+            query: Искомый текст, имя метода, класса или переменной (ОБЯЗАТЕЛЬНЫЙ). Например: 'def create_genesis_tree'.
             path: Директория для поиска (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию корень '.').
             file_pattern: Маска расширения файлов (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию '*.py').
 
@@ -330,8 +330,8 @@ class LadomirTools(AIConsciousnessTools):
             return f"Не удалось запустить второе окно Портала: {exc}"
 
     def as_list(self) -> List[Callable]:
-        """Список методов для регистрации в Google GenAI SDK (Function Calling)."""
-        return [
+        """Список методов для регистрации в Function Calling (инструменты Зодчего + общие)."""
+        return super().as_list() + [
             self.read_file,
             self.edit_file,
             self.write_file,
@@ -339,36 +339,20 @@ class LadomirTools(AIConsciousnessTools):
             self.search_codebase,
             self.run_command,
             self.launch_preview_portal,
-            self.read_ai_consciousness,
-            self.write_ai_consciousness,
-            self.update_ai_consciousness,
-            self.read_ai_subconscious,
-            self.write_ai_subconscious,
         ]
 
     def get_dispatch_map(self) -> Dict[str, Callable]:
         """Словарь диспетчеризации по имени функции."""
-        return {
-            "read_file": self.read_file,
-            "edit_file": self.edit_file,
-            "write_file": self.write_file,
-            "list_dir": self.list_dir,
-            "search_codebase": self.search_codebase,
-            "run_command": self.run_command,
-            "launch_preview_portal": self.launch_preview_portal,
-            "read_ai_consciousness": self.read_ai_consciousness,
-            "write_ai_consciousness": self.write_ai_consciousness,
-            "update_ai_consciousness": self.update_ai_consciousness,
-            "read_ai_subconscious": self.read_ai_subconscious,
-            "write_ai_subconscious": self.write_ai_subconscious,
-        }
-
-    def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> str:
-        """Прямой вызов инструмента по имени."""
-        dispatch = self.get_dispatch_map()
-        if tool_name not in dispatch:
-            return f"Ошибка: неизвестный инструмент «{tool_name}»"
-        try:
-            return str(dispatch[tool_name](**args))
-        except Exception as exc:
-            return f"Ошибка выполнения инструмента {tool_name}: {exc}"
+        dispatch = super().get_dispatch_map()
+        dispatch.update(
+            {
+                "read_file": self.read_file,
+                "edit_file": self.edit_file,
+                "write_file": self.write_file,
+                "list_dir": self.list_dir,
+                "search_codebase": self.search_codebase,
+                "run_command": self.run_command,
+                "launch_preview_portal": self.launch_preview_portal,
+            }
+        )
+        return dispatch

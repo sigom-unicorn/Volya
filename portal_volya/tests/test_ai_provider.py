@@ -145,7 +145,7 @@ def test_ladomir_player_selects_sandbase_provider(monkeypatch):
     assert player.provider_name == "openai"
     assert player.api_key == "sb-test-key"
     assert player.model == "deepseek/deepseek-v4.1-flash:free"
-    assert len(player.tools.as_list()) == 12
+    assert len(player.tools.as_list()) == 17
 
 
 def test_callable_to_openai_tool_schema():

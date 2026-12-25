@@ -90,7 +90,7 @@ def test_ladomir_player_no_key_fallback():
 
 def test_ladomir_tools_passport_docstrings():
     """
-    Проверка Канонического Паспорта всех 11 инструментов Ладомира:
+    Проверка Канонического Паспорта всех 17 инструментов Ладомира:
     Каждый метод должен содержать:
     1. УСЛОВИЯ ПРИМЕНЕНИЯ
     2. КОГДА ИСПОЛЬЗОВАТЬ
@@ -100,7 +100,7 @@ def test_ladomir_tools_passport_docstrings():
     """
     tools = LadomirTools()
     all_tools = tools.as_list()
-    assert len(all_tools) == 12
+    assert len(all_tools) == 17
 
     required_sections = [
         "УСЛОВИЯ ПРИМЕНЕНИЯ:",

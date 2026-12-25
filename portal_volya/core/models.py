@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 # 1. УРОВНИ СОВЕСТИ (Канонические уровни зрелости духа)
 # =====================================================================
 
-class StepName(str, Enum):
+class ConscienceLevelName(str, Enum):
     BEING = "Бытие"              # Уровень 1: Основа жизни (0 капель, от рождения)
     COGNITION = "Познание"      # Уровень 2: Свет мысли (1095 капель = 3 года)
     CREATION = "Созидание"      # Уровень 3: Труд мастера (5840 капель = 16 лет)
@@ -37,13 +37,12 @@ class StepName(str, Enum):
     TRAVEL = "Путешествия"      # Уровень 6: Великое Кольцо миров, странствия духа (20075 капель = 55 лет)
 
 
-class ConscienceStep(BaseModel):
+class ConscienceLevel(BaseModel):
     number: int
-    name: StepName
+    name: ConscienceLevelName
     title: str
     min_required_drops: int
-    daily_reward_drops: int     # Суточный опыт совести в непрерывном квесте
-    reward_drops: int           # Единовременный опыт при завершении квеста по Кону
+    daily_quota: int            # Ежедневная квота опыта, получаемая за роль по Кону
     description: str
 
 
@@ -68,7 +67,7 @@ class Task(BaseModel):
 class Role(BaseModel):
     """Роль участника внутри Кона квеста."""
     title: str                      # Название роли (напр. "Мастер-Гончар", "Хранитель", "Сотворец")
-    step: StepName                  # Требуемый уровень совести
+    level: ConscienceLevelName      # Требуемый уровень совести
     responsibility: str = ""        # Ответственность по совести
     tasks: list[Task] = Field(default_factory=list) # Задачи внутри роли
 
@@ -92,7 +91,6 @@ class Kon(BaseModel):
     uklad: list[Lad] = Field(default_factory=list)       # Совокупность ладов квеста
     concepts: list[Concept] = Field(default_factory=list)
     place: str = ""                 # Место проведения квеста (напр. "Сеть", "Не определено", "Земля")
-    quest_type: str = "Непрерывный" # Тип квеста ("Непрерывный", "Стандартный")
     version: int = 1
 
 
@@ -244,8 +242,8 @@ class DagNode(BaseModel):
 
 __all__ = [
     # Уровни Совести
-    "StepName",
-    "ConscienceStep",
+    "ConscienceLevelName",
+    "ConscienceLevel",
     # Иерархия Древа и Кон
     "TreeTier",
     "Role",

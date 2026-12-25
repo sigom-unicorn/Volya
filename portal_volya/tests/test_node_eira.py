@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from portal_volya.core.crypto import KeyPair
-from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair, ensure_genesis_tree
+from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
 from portal_volya.core.models import DropKind, FlowKind, FlowSummary
 from portal_volya.eira import EiraReply
 from portal_volya.node import VolyaNode
@@ -28,13 +28,6 @@ def temp_volya_node():
     )
 
     node = VolyaNode(node_dir=tmp_dir, identity=identity)
-
-    ensure_genesis_tree(
-        node.dag_store,
-        keypair,
-        KeyPair.generate(),
-        derive_genesis_keypair(EIRA_SEED),
-    )
 
     yield node
 

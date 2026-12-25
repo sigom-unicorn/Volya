@@ -21,15 +21,15 @@ from portal_volya.core.crypto import (
 )
 from portal_volya.core.eira import build_eira_system_prompt, get_eira_player
 from portal_volya.core.genesis import (
-    CANONICAL_CONSCIENCE_LADDER,
-    CANONICAL_LADDER,
+    CANONICAL_CONSCIENCE_LEVELS,
+    CANONICAL_LEVELS,
     EIRA_SEED,
     GENESIS_TIMESTAMP,
     LADOMIR_SEED,
     SIGOM_SEED,
+    create_genesis_tree,
     derive_genesis_keypair,
-    ensure_genesis_tree,
-    get_step_definition,
+    get_level_definition,
 )
 from portal_volya.core.models import (
     AIMemory,
@@ -44,7 +44,7 @@ from portal_volya.core.models import (
     Quest,
     QuestFlow,
     Role,
-    StepName,
+    ConscienceLevelName,
     TreeTier,
 )
 
@@ -66,11 +66,11 @@ __all__ = [
     "ed25519_seed_to_x25519_private",
     "ENCRYPTED_PREFIX",
     # Первородные семена и уровни совести
-    "CANONICAL_LADDER",
-    "CANONICAL_CONSCIENCE_LADDER",
-    "get_step_definition",
+    "CANONICAL_LEVELS",
+    "CANONICAL_CONSCIENCE_LEVELS",
+    "get_level_definition",
     "derive_genesis_keypair",
-    "ensure_genesis_tree",
+    "create_genesis_tree",
     "SIGOM_SEED",
     "EIRA_SEED",
     "LADOMIR_SEED",
@@ -88,7 +88,7 @@ __all__ = [
     "Quest",
     "QuestFlow",
     "Role",
-    "StepName",
+    "ConscienceLevelName",
     "TreeTier",
     # Ядро Эйры
     "build_eira_system_prompt",

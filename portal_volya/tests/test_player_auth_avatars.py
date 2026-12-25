@@ -64,11 +64,12 @@ def test_device_identities_manager(temp_node_dir):
     assert neophyte_id.verify_pin("1234") is False
 
     # 5. Автоматическая сверка и очистка фантомов при старте
+    from portal_volya.core.genesis import create_genesis_tree
     from portal_volya.storage.dag_store import DagStore
     from portal_volya.storage.device_identities import DevicePlayerIdentity
 
     dag_store = DagStore(temp_node_dir / "test_reconcile.rocksdb")
-    dag_store.ensure_genesis_tree()
+    create_genesis_tree(dag_store)
 
     phantom = DevicePlayerIdentity(
         keypair=KeyPair.generate(),

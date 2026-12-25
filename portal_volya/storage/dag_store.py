@@ -37,7 +37,6 @@ from portal_volya.core.models import (
     Quest,
     QuestFlow,
     Role,
-    StepName,
 )
 
 # Имена колоночных семейств в RocksDB
@@ -824,20 +823,3 @@ class DagStore:
     def set_meta(self, key: str, value: str) -> None:
         self._cf_meta[key.encode("utf-8")] = value.encode("utf-8")
 
-    # -----------------------------------------------------------------
-    # Инициализация Первородного Древа (Генезис DAG)
-    # -----------------------------------------------------------------
-
-    def ensure_genesis_tree(
-        self,
-        key_sigom: Optional[KeyPair] = None,
-        key_ladomir: Optional[KeyPair] = None,
-        key_eira: Optional[KeyPair] = None,
-    ) -> Quest:
-        """Делегирование канонической посадки Древа истоку в core.genesis."""
-        if getattr(self, "is_secondary", False):
-            root = self.get_quest("quest-volya-root")
-            if root:
-                return root
-        from portal_volya.core.genesis import ensure_genesis_tree
-        return ensure_genesis_tree(self, key_sigom, key_ladomir, key_eira)

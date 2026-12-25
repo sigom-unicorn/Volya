@@ -16,6 +16,37 @@ def _get_player_genitive(player_name: str) -> str:
     return player_name.upper()
 
 
+def resolve_flow_summary(
+    store: Any,
+    flow_id: Optional[str] = None,
+    flow_summary: Optional[str] = None,
+) -> Optional[str]:
+    """Актуальное саммари потока: переданное явно либо последнее сохранённое в Древе."""
+    if flow_summary:
+        return flow_summary
+    if flow_id and store is not None and hasattr(store, "get_latest_flow_summary"):
+        latest = store.get_latest_flow_summary(flow_id)
+        if latest:
+            return latest.summary
+    return None
+
+
+def build_flow_memory_prompt_section(
+    store: Any,
+    flow_id: Optional[str] = None,
+    flow_summary: Optional[str] = None,
+) -> list[str]:
+    """Формирование единого блока памяти сотворчества в потоке (Смысловой кристалл)."""
+    effective_summary = resolve_flow_summary(store, flow_id=flow_id, flow_summary=flow_summary)
+    if not effective_summary:
+        return []
+    return [
+        "=== ПАМЯТЬ СОТВОРЧЕСТВА В ЭТОМ ПОТОКЕ (СМЫСЛОВОЙ КРИСТАЛЛ) ===",
+        "Краткая выжимка предшествующих бесед, договорённостей и решений в этом потоке:\n"
+        f"«{effective_summary.strip()}»\n",
+    ]
+
+
 def build_ai_consciousness_prompt_section(
     store: Any,
     player_name: str,

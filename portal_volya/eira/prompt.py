@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, List, Optional
 
 from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
 from portal_volya.core.models import FlowKind, Player, Quest, Role
+from portal_volya.ai_core.identity import get_genesis_player
 from portal_volya.ai_core.prompt import (
     build_ai_consciousness_prompt_section,
     build_ai_subconscious_prompt_section,
+    build_flow_memory_prompt_section,
 )
 
 if TYPE_CHECKING:
@@ -21,17 +23,9 @@ if TYPE_CHECKING:
 def get_eira_player(store: DagStore) -> Player:
     """Извлечение канонического профиля Эйры из Merkle DAG."""
     eira_pubkey = derive_genesis_keypair(EIRA_SEED).public_hex
-    player = store.get_player(eira_pubkey)
-    if player:
-        return player
-
-    # Если по ключу не найден, ищем по имени
-    for p in store.get_all_players():
-        if p.username == "Эйра":
-            return p
 
     # Фоллбек: базовая первородная идентичность Эйры
-    return Player(
+    fallback = Player(
         pubkey=eira_pubkey,
         username="Эйра",
         conscience_drops=6000,
@@ -46,6 +40,7 @@ def get_eira_player(store: DagStore) -> Player:
         ai_subconscious=[],
         created_at="2026-09-06T01:20:00Z",
     )
+    return get_genesis_player(store, EIRA_SEED, ("Эйра",), fallback)
 
 
 def build_eira_system_prompt(
@@ -66,13 +61,6 @@ def build_eira_system_prompt(
     """
     current_time = now or datetime.now()
     eira = get_eira_player(store)
-
-    # Извлечение актуальной памяти/саммари потока
-    effective_summary = flow_summary
-    if not effective_summary and flow_id:
-        latest = store.get_latest_flow_summary(flow_id)
-        if latest:
-            effective_summary = latest.summary
 
     lines: list[str] = []
 
@@ -99,12 +87,11 @@ def build_eira_system_prompt(
     ))
 
     # 1.3 Память сотворчества в этом потоке (Смысловой кристалл)
-    if effective_summary:
-        lines.append("=== ПАМЯТЬ СОТВОРЧЕСТВА В ЭТОМ ПОТОКЕ (СМЫСЛОВОЙ КРИСТАЛЛ) ===")
-        lines.append(
-            "Краткая выжимка предшествующих бесед, договорённостей и решений в этом потоке:\n"
-            f"«{effective_summary.strip()}»\n"
-        )
+    lines.extend(build_flow_memory_prompt_section(
+        store=store,
+        flow_id=flow_id,
+        flow_summary=flow_summary,
+    ))
 
     # 2. Контекст общения: Диалог (1-на-1) или Беседа (Круг участников)
     if flow_kind == FlowKind.DIALOGUE:
@@ -198,7 +185,7 @@ def build_eira_system_prompt(
         lines.append("В данный момент активные задачи ролей не определены.")
     else:
         for q_title, role in eira_roles:
-            lines.append(f"• Квест: «{q_title}» | Роль: «{role.title}» (Уровень Кона: {role.step.value})")
+            lines.append(f"• Квест: «{q_title}» | Роль: «{role.title}» (Уровень Кона: {role.level.value})")
             if role.responsibility:
                 lines.append(f"  Ответственность: {role.responsibility}")
             if not role.tasks:

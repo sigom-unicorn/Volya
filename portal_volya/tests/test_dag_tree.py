@@ -9,10 +9,9 @@ from portal_volya.core.models import (
     FlowKind,
     Kon,
     Quest,
-    StepName,
     TreeTier,
 )
-from portal_volya.core.genesis import ensure_genesis_tree
+from portal_volya.core.genesis import create_genesis_tree
 from portal_volya.storage.dag_store import DagStore
 
 

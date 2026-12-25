@@ -25,6 +25,7 @@ from portal_volya.core.genesis import (
     EIRA_SEED,
     LADOMIR_SEED,
     SIGOM_SEED,
+    create_genesis_tree,
     derive_genesis_keypair,
     ensure_initiation_quest,
 )
@@ -35,7 +36,6 @@ from portal_volya.core.models import (
     DropKind,
     FlowDrop,
     FlowKind,
-    FlowSummary,
     Kon,
     Lad,
     Player,
@@ -43,7 +43,6 @@ from portal_volya.core.models import (
     Quest,
     QuestFlow,
     Role,
-    StepName,
     TreeTier,
 )
 from portal_volya.storage.device_identities import (
@@ -55,6 +54,7 @@ from portal_volya.ui_desktop.avatar_generator import (
     process_custom_avatar_png,
 )
 from portal_volya.eira import EiraPlayer, EiraReply
+from portal_volya.ai_core.flow_memory import build_flow_history, crystallize_flow_memory
 from portal_volya.ladomir import LadomirPlayer, LadomirReply
 from portal_volya.ladomir import build_ladomir_system_prompt, get_ladomir_player
 from portal_volya.triad import TriadEngine, PostDropResult
@@ -79,8 +79,10 @@ class VolyaNode:
 
         # 2. Несокрушимая память Вольного Древа на RocksDB (Merkle DAG)
         self.rocksdb_path = self.node_dir / "dag.rocksdb"
+        is_new_game = not self.rocksdb_path.exists()
         self.dag_store = DagStore(db_path=self.rocksdb_path)
-        self.dag_store.ensure_genesis_tree()
+        if is_new_game:
+            create_genesis_tree(self.dag_store)
 
         # Автоматическая сверка и очистка фантомных/тестовых игроков устройства с базой Древа
         self.identities_mgr.reconcile_with_store(self.dag_store)
@@ -802,56 +804,18 @@ class VolyaNode:
 
         # 2. Проверяем память и необходимость сжатия (FlowSummary)
         all_drops = self.get_accessible_drops(target_flow_id)
-        latest_summary = self.dag_store.get_latest_flow_summary(target_flow_id)
+        prior_drops = all_drops[:-1]
+        latest_summary = crystallize_flow_memory(
+            store=self.dag_store,
+            flow_id=target_flow_id,
+            drops=prior_drops,
+            summarizer=self.eira,
+            ai_pubkeys={eira_pk},
+            created_at=now_user,
+        )
 
-        # Пороговые параметры окна сотворчества
-        max_active_history = 12
-        summary_threshold = 15
-
-        # Определяем, какие капли ещё не сжаты (исключая текущую каплю игрока)
-        unsummarized_drops: list[FlowDrop] = []
-        if latest_summary:
-            found = False
-            for d in all_drops[:-1]:
-                if found:
-                    unsummarized_drops.append(d)
-                elif d.id == latest_summary.last_drop_id:
-                    found = True
-            if not found:
-                unsummarized_drops = all_drops[:-1]
-        else:
-            unsummarized_drops = all_drops[:-1]
-
-        # Если накопилось достаточно капель для кристаллизации памяти
-        if len(unsummarized_drops) >= summary_threshold:
-            msg_list = [
-                {
-                    "author_name": d.author_name,
-                    "role": "assistant" if d.author_pubkey == eira_pk else "user",
-                    "content": d.content,
-                }
-                for d in unsummarized_drops
-            ]
-            new_summary_text = self.eira.summarize_flow(
-                messages=msg_list,
-                previous_summary=latest_summary.summary if latest_summary else None,
-            )
-            latest_summary = FlowSummary(
-                summary=new_summary_text,
-                last_drop_id=unsummarized_drops[-1].id,
-                created_at=now_user,
-            )
-            self.dag_store.put_flow_summary(target_flow_id, latest_summary)
-
-        # 3. Формируем скользящее окно недавних капель (до max_active_history)
-        history_drops = all_drops[:-1]
-        if len(history_drops) > max_active_history:
-            history_drops = history_drops[-max_active_history:]
-
-        history = []
-        for d in history_drops:
-            role = "assistant" if d.author_pubkey == eira_pk else "user"
-            history.append({"role": role, "content": d.content, "author_name": d.author_name})
+        # 3. Формируем скользящее окно недавних капель
+        history = build_flow_history(prior_drops, ai_pubkeys={eira_pk})
 
         # 4. Запрос к разуму Эйры
         reply = self.eira.generate_reply(

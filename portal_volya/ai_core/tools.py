@@ -14,6 +14,8 @@
 import functools
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from portal_volya.core.models import Quest
+
 
 TOOL_STATUS_LABELS: Dict[str, str] = {
     "read_file": "читаю файл",
@@ -32,6 +34,7 @@ TOOL_STATUS_LABELS: Dict[str, str] = {
     "get_quest_info": "читаю паспорт квеста",
     "get_player_info": "смотрю профиль игрока",
     "list_tree_branches": "осматриваю ветви Древа",
+    "list_all_concepts": "читаю понятия Кона",
     "find_quests_by_need": "ищу квесты по потребности",
     "capture_portal_view": "смотрю на полотно Портала",
 }
@@ -87,6 +90,178 @@ class AIConsciousnessTools:
             except Exception:
                 return []
         return []
+
+    def get_kon_concept(self, term: str) -> str:
+        """Возвращает точное каноническое определение понятия Кона буква в букву согласно Ладу понятий.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда вопрос касается точного определения термина Кона (например:
+            'Жизнь', 'Совесть', 'Гармоничная жизнь', 'Лад', 'Кон', 'Владелец квеста').
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для получения сведений о квестах (использовать get_quest_info)
+            или для поиска сведений о личностях игроков (использовать read_ai_consciousness).
+
+        Args:
+            term: Название понятия Кона (ОБЯЗАТЕЛЬНЫЙ). Например: 'Жизнь', 'Совесть', 'Лад'.
+
+        Returns:
+            Каноническое определение понятия Кона или список доступных понятий, если термин не найден.
+        """
+        clean_term = term.strip().lower()
+
+        # 1. Ищем в первичном корне «Воля»
+        root = self.store.get_quest("quest-volya-root")
+        if root and root.kon and root.kon.concepts:
+            for c in root.kon.concepts:
+                if c.term.strip().lower() == clean_term:
+                    return f"Каноническое понятие Кона «{c.term}»:\n{c.definition}"
+
+        # 2. Ищем во всех остальных квестах Древа
+        for quest in self.store.get_child_quests("quest-volya-root"):
+            if quest and quest.kon and quest.kon.concepts:
+                for c in quest.kon.concepts:
+                    if c.term.strip().lower() == clean_term:
+                        return f"Каноническое понятие Кона «{c.term}» (квест «{quest.title}»):\n{c.definition}"
+
+        # Если не найдено — перечисляем базовые понятия
+        available = []
+        if root and root.kon and root.kon.concepts:
+            available = [c.term for c in root.kon.concepts]
+        avail_str = ", ".join(f"«{t}»" for t in available)
+        return (
+            f"Понятие «{term}» не зафиксировано в Коне Воли. "
+            f"Базовые понятия Кона Воли: {avail_str}."
+        )
+
+    def get_quest_info(self, quest_id_or_title: str) -> str:
+        """Возвращает полные сведения о квесте Вольного Древа: его смысл, место, уклад (лады) и роли с задачами.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда требуется узнать устройство, цель, уклад, лады или роли конкретного квеста.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для буквального определения терминов Кона (get_kon_concept)
+            или для поиска фактов об игроках (read_ai_consciousness).
+
+        Args:
+            quest_id_or_title: Идентификатор квеста (например, 'quest-volya-root', 'quest-portal-volya') или его название (ОБЯЗАТЕЛЬНЫЙ).
+
+        Returns:
+            Полный паспорт квеста с ярусом, местом, ладами уклада и задачами ролей.
+        """
+        target = quest_id_or_title.strip()
+        quest: Optional[Quest] = self.store.get_quest(target)
+
+        if not quest:
+            # Пробуем найти по названию среди всех квестов
+            all_quests = self.store.get_all_quests()
+            for candidate in all_quests:
+                if candidate and candidate.title.strip().lower() == target.lower():
+                    quest = candidate
+                    break
+
+        if not quest:
+            return f"Квест «{quest_id_or_title}» не найден в Вольном Древе."
+
+        lines = [
+            f"Квест: «{quest.title}» (ID: {quest.id})",
+            f"Ярус Древа: {quest.tier.value}",
+            f"Место проведения: {quest.kon.place or 'Не указано'}",
+            f"Владелец/Хранитель (pubkey): {quest.owner_pubkey}",
+        ]
+
+        if quest.kon.essence:
+            lines.append(f"\nСмысл и образ квеста:\n{quest.kon.essence}")
+
+        if quest.kon.uklad:
+            lines.append("\nУклад квеста (Лады):")
+            for lad in quest.kon.uklad:
+                lines.append(f"• «{lad.title}»: {lad.condition}")
+
+        if quest.kon.roles:
+            lines.append("\nРоли квеста и их задачи:")
+            for r in quest.kon.roles:
+                lines.append(f"• Роль: «{r.title}» (Уровень: {r.level.value})")
+                if r.responsibility:
+                    lines.append(f"  Ответственность: {r.responsibility}")
+                for idx, t in enumerate(r.tasks, 1):
+                    lines.append(f"    {idx}. «{t.name}»: {t.goal}")
+
+        return "\n".join(lines)
+
+    def get_player_info(self, name_or_pubkey: str) -> str:
+        """Возвращает базовые сведения о вольном игроке: баланс капель совести, bio и публичный адрес.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда нужно узнать базовый профиль игрока: баланс капель совести, публичный ключ или bio.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Для подробных фактов о личности, характере, совместном сотворчестве или вехах
+            используй Сознание (read_ai_consciousness).
+
+        Args:
+            name_or_pubkey: Вольное имя игрока (например, 'Сигом', 'Ладомир', 'Эйра') или его 64-значный pubkey (ОБЯЗАТЕЛЬНЫЙ).
+
+        Returns:
+            Карточка игрока с именем, балансом капель совести, адресом и bio.
+        """
+        player = self.store.get_player_by_name_or_pubkey(name_or_pubkey)
+
+        if not player:
+            return f"Вольный игрок «{name_or_pubkey}» не найден в хранилище Древа."
+
+        subconscious_info = ""
+        if player.ai_subconscious is not None:
+            subconscious_info = f"\nПодсознание (ИИ): {len(player.ai_subconscious)} инсайтов"
+
+        return (
+            f"Вольный игрок: {player.username}\n"
+            f"Баланс капель совести: {player.conscience_drops}\n"
+            f"Публичный адрес: {player.pubkey}\n"
+            f"Вольное bio: {player.bio}"
+            f"{subconscious_info}\n"
+            f"Дата входа: {player.created_at}"
+        )
+
+    def list_tree_branches(self, parent_quest_id: str = "quest-volya-root") -> str:
+        """Возвращает список дочерних квестов (ветвей и пространств), растущих от указанного родительского квеста.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Для навигации по иерархии Вольного Древа, просмотра дочерних квестов, стволов и ветвей.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Не использовать для получения деталей конкретного квеста (использовать get_quest_info).
+
+        Args:
+            parent_quest_id: ID родительского квеста (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию первичный корень 'quest-volya-root').
+
+        Returns:
+            Список ветвей с их идентификаторами, ярусами и местами проведения.
+        """
+        children = self.store.get_child_quests(parent_quest_id)
+        if not children:
+            return f"От квеста «{parent_quest_id}» пока не посажено дочерних ветвей."
+
+        lines = [f"Ветви, растущие от квеста «{parent_quest_id}» (всего {len(children)}):"]
+        for q in children:
+            lines.append(f"• «{q.title}» (ID: {q.id}, Ярус: {q.tier.value}, Место: {q.kon.place})")
+
+        return "\n".join(lines)
+
+    def list_all_concepts(self, quest_id: str = "quest-volya-root") -> str:
+        """Возвращает полный список всех канонических понятий Кона квеста.
+
+        УСЛОВИЯ ПРИМЕНЕНИЯ:
+          • КОГДА ИСПОЛЬЗОВАТЬ: Когда требуется увидеть весь словарь понятий Кона выбранного квеста целиком.
+          • КОГДА НЕ ИСПОЛЬЗОВАТЬ: Если нужно точное определение одного термина, используй get_kon_concept.
+
+        Args:
+            quest_id: ID квеста (НЕОБЯЗАТЕЛЬНЫЙ, по умолчанию 'quest-volya-root').
+
+        Returns:
+            Полный перечень понятий и их канонических определений.
+        """
+        quest = self.store.get_quest(quest_id)
+        if not quest or not quest.kon or not quest.kon.concepts:
+            return f"В квесте «{quest_id}» понятия Кона не определены."
+
+        lines = [f"Канонические понятия Кона квеста «{quest.title}»:"]
+        for c in quest.kon.concepts:
+            lines.append(f"• {c.term}: {c.definition}")
+        return "\n".join(lines)
 
     def read_ai_consciousness(
         self,
@@ -464,3 +639,45 @@ class AIConsciousnessTools:
             f"Инсайт успешно запечатлён в подсознании игрока «{player.username}» "
             f"(ID: {mem.id[:12]}{vec_info}{tags_info})."
         )
+
+    def quest_tools(self) -> List[Callable]:
+        """Квестовые инструменты: понятия Кона, паспорта квестов, профили игроков и ветви Древа."""
+        return [
+            self.get_kon_concept,
+            self.get_quest_info,
+            self.get_player_info,
+            self.list_tree_branches,
+            self.list_all_concepts,
+        ]
+
+    def consciousness_tools(self) -> List[Callable]:
+        """Инструменты двухуровневого разума: Сознание и Подсознание."""
+        return [
+            self.read_ai_consciousness,
+            self.write_ai_consciousness,
+            self.update_ai_consciousness,
+            self.read_ai_subconscious,
+            self.write_ai_subconscious,
+        ]
+
+    def base_tools(self) -> List[Callable]:
+        """Единый набор общих инструментов всех ИИ-игроков Портала «Воля»."""
+        return self.quest_tools() + self.consciousness_tools()
+
+    def as_list(self) -> List[Callable]:
+        """Список методов для регистрации в Function Calling (базовый набор)."""
+        return list(self.base_tools())
+
+    def get_dispatch_map(self) -> Dict[str, Callable]:
+        """Словарь диспетчеризации по имени функции (базовый набор)."""
+        return {fn.__name__: fn for fn in self.base_tools()}
+
+    def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> str:
+        """Вызов инструмента по строковому имени с переданными аргументами."""
+        dispatch = self.get_dispatch_map()
+        if tool_name not in dispatch:
+            return f"Ошибка: неизвестный инструмент «{tool_name}»"
+        try:
+            return str(dispatch[tool_name](**args))
+        except Exception as e:
+            return f"Ошибка при выполнении инструмента «{tool_name}»: {e}"

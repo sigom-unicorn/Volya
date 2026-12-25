@@ -14,9 +14,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
+from portal_volya.ai_core.identity import get_genesis_player
 from portal_volya.ai_core.prompt import (
     build_ai_consciousness_prompt_section,
     build_ai_subconscious_prompt_section,
+    build_flow_memory_prompt_section,
 )
 from portal_volya.core.genesis import LADOMIR_SEED, derive_genesis_keypair
 from portal_volya.core.models import FlowKind, Player, Quest
@@ -28,15 +30,7 @@ if TYPE_CHECKING:
 def get_ladomir_player(store: DagStore) -> Player:
     """Извлечение канонического профиля Ладомира из Merkle DAG."""
     ladomir_pubkey = derive_genesis_keypair(LADOMIR_SEED).public_hex
-    player = store.get_player(ladomir_pubkey)
-    if player:
-        return player
-
-    for p in store.get_all_players():
-        if p.username in ("Ладомир", "Лад"):
-            return p
-
-    return Player(
+    fallback = Player(
         pubkey=ladomir_pubkey,
         username="Ладомир",
         conscience_drops=6000,
@@ -45,6 +39,7 @@ def get_ladomir_player(store: DagStore) -> Player:
         ai_consciousness=[],
         created_at="2026-09-06T00:00:00Z",
     )
+    return get_genesis_player(store, LADOMIR_SEED, ("Ладомир", "Лад"), fallback)
 
 
 def build_ladomir_system_prompt(
@@ -121,7 +116,11 @@ def build_ladomir_system_prompt(
     if subconscious_lines:
         lines.extend(subconscious_lines)
 
-    if flow_summary:
-        lines.append(f"АКТУАЛЬНАЯ ПАМЯТЬ ПОТОКА:\n{flow_summary}\n")
+    # 1.3 Память сотворчества в этом потоке (Смысловой кристалл)
+    lines.extend(build_flow_memory_prompt_section(
+        store=store,
+        flow_id=flow_id,
+        flow_summary=flow_summary,
+    ))
 
     return "\n".join(lines)

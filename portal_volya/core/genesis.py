@@ -19,7 +19,7 @@ from portal_volya.core.models import (
     AIConsciousFact,
     Concept,
     PlayerRoleAssignment,
-    ConscienceStep,
+    ConscienceLevel,
     DagNode,
     DagNodeType,
     Kon,
@@ -27,7 +27,7 @@ from portal_volya.core.models import (
     Player,
     Quest,
     Role,
-    StepName,
+    ConscienceLevelName,
     Task,
     TreeTier,
 )
@@ -38,14 +38,13 @@ GENESIS_TIMESTAMP = "2026-09-06T00:00:00Z"
 # 1. КАНОНИЧЕСКИЕ УРОВНИ СОВЕСТИ (6 УРОВНЕЙ)
 # =====================================================================
 
-CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
-    ConscienceStep(
+CANONICAL_CONSCIENCE_LEVELS: list[ConscienceLevel] = [
+    ConscienceLevel(
         number=1,
-        name=StepName.BEING,
+        name=ConscienceLevelName.BEING,
         title="Бытие",
         min_required_drops=0,
-        daily_reward_drops=1,
-        reward_drops=5,
+        daily_quota=1,
         description=(
             "Роли этого уровня открываются первыми.\n"
             "Их цель — освоение основ совместной жизни.\n"
@@ -58,13 +57,12 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
             "Осваивая «Бытие», игрок получает первый опыт гармоничной жизни и фиксирует первые капли совести на балансе."
         ),
     ),
-    ConscienceStep(
+    ConscienceLevel(
         number=2,
-        name=StepName.COGNITION,
+        name=ConscienceLevelName.COGNITION,
         title="Познание",
         min_required_drops=1095,
-        daily_reward_drops=2,
-        reward_drops=10,
+        daily_quota=2,
         description=(
             "Роли этого уровня открываются после освоения уровня «Бытие».\n"
             "Их цель — развитие способности понимать окружающий мир, мыслить, общаться и осознанно действовать.\n"
@@ -80,13 +78,12 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
             "Так знания становятся мудростью только тогда, когда служат гармоничной жизни."
         ),
     ),
-    ConscienceStep(
+    ConscienceLevel(
         number=3,
-        name=StepName.CREATION,
+        name=ConscienceLevelName.CREATION,
         title="Созидание",
         min_required_drops=5840,
-        daily_reward_drops=5,
-        reward_drops=25,
+        daily_quota=5,
         description=(
             "Роли этого уровня открываются после освоения «Познания».\n"
             "Их цель — научить игрока воплощать знания в деле, воспроизводя и развивая лучшее, что было создано до него.\n"
@@ -101,13 +98,12 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
             "Освоив существующий опыт и научившись сохранять его качество, игрок получает возможность совершенствовать его и создавать новое."
         ),
     ),
-    ConscienceStep(
+    ConscienceLevel(
         number=4,
-        name=StepName.ART,
+        name=ConscienceLevelName.ART,
         title="Искусство",
         min_required_drops=9125,
-        daily_reward_drops=10,
-        reward_drops=50,
+        daily_quota=10,
         description=(
             "Роли этого уровня открываются игрокам, овладевшим мастерством созидания.\n"
             "Их цель — развитие индивидуальности и выражение собственного авторского видения.\n"
@@ -121,13 +117,12 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
             "Однако новое становится искусством только тогда, когда оно рождается по Кону и усиливает гармонию с собой, разумными существами и природой."
         ),
     ),
-    ConscienceStep(
+    ConscienceLevel(
         number=5,
-        name=StepName.MASTERY,
+        name=ConscienceLevelName.MASTERY,
         title="Владение",
         min_required_drops=14600,
-        daily_reward_drops=20,
-        reward_drops=100,
+        daily_quota=20,
         description=(
             "Роли этого уровня открываются игрокам, достигшим мастерства в искусстве.\n"
             "Их цель — создание, развитие и сопровождение собственных квестов.\n"
@@ -145,13 +140,12 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
             "Приобретая этот опыт, владелец приобретает совесть не только через собственное участие в квесте, но и через способность помогать другим игрокам приобретать опыт гармоничной жизни."
         ),
     ),
-    ConscienceStep(
+    ConscienceLevel(
         number=6,
-        name=StepName.TRAVEL,
+        name=ConscienceLevelName.TRAVEL,
         title="Путешествия",
         min_required_drops=20075,
-        daily_reward_drops=50,
-        reward_drops=250,
+        daily_quota=50,
         description=(
             "Роли этого уровня открываются игрокам, накопившим достаточный опыт гармоничной жизни и владения квестами.\n"
             "Их цель — исследование других стран, культур, народов и способов жизни, расширение собственного мировоззрения и поиск новых ладов.\n"
@@ -167,15 +161,15 @@ CANONICAL_CONSCIENCE_LADDER: list[ConscienceStep] = [
     ),
 ]
 
-CANONICAL_LADDER: list[ConscienceStep] = CANONICAL_CONSCIENCE_LADDER
+CANONICAL_LEVELS: list[ConscienceLevel] = CANONICAL_CONSCIENCE_LEVELS
 
 
-def get_step_definition(step_name: StepName | str) -> ConscienceStep:
+def get_level_definition(level_name: ConscienceLevelName | str) -> ConscienceLevel:
     """Получение канонических параметров уровня совести по его имени."""
-    for step in CANONICAL_CONSCIENCE_LADDER:
-        if step.name == step_name or step.name.value == step_name:
-            return step
-    raise ValueError(f"Неизвестный уровень совести: {step_name}")
+    for level in CANONICAL_CONSCIENCE_LEVELS:
+        if level.name == level_name or level.name.value == level_name:
+            return level
+    raise ValueError(f"Неизвестный уровень совести: {level_name}")
 
 
 
@@ -219,7 +213,6 @@ def ensure_initiation_quest(
             "В Посвящении определяется начальный опыт совести в Чаше Души, после чего Неофит восходит в статус Вольного игрока."
         ),
         place="Портал Воли",
-        quest_type="Непрерывный",
         concepts=[
             Concept(term="Неофит", definition="Тот, кто впервые вступает на путь Воли и проходит Посвящение."),
             Concept(term="Посвящение", definition="Квест определения чистоты помыслов и вхождения в круг Вольных игроков."),
@@ -227,7 +220,7 @@ def ensure_initiation_quest(
         roles=[
             Role(
                 title="Неофит",
-                step=StepName.BEING,
+                level=ConscienceLevelName.BEING,
                 responsibility="Искреннее прохождение испытания совести, освоение основ гармоничной жизни и Кона.",
                 tasks=[
                     Task(
@@ -244,13 +237,13 @@ def ensure_initiation_quest(
             ),
             Role(
                 title="Проводник",
-                step=StepName.CREATION,
+                level=ConscienceLevelName.CREATION,
                 responsibility="Братское наставление неофита, проведение через Врата, помощь в определении капель совести по результатам беседы.",
                 tasks=[],
             ),
             Role(
                 title="Владелец квеста",
-                step=StepName.MASTERY,
+                level=ConscienceLevelName.MASTERY,
                 responsibility="Оберегание чистоты Кона Посвящения.",
                 tasks=[],
             ),
@@ -305,26 +298,6 @@ def _load_and_store_volya_logo(store: Any) -> Optional[str]:
         return store.put_blob(logo_bytes)
     except Exception:
         return None
-
-
-def _ensure_root_quest_logo(store: Any, root_q: Quest) -> None:
-    """Проверка и обновление логотипа в корневом квесте «Воля»."""
-    has_blob = False
-    if root_q.logo:
-        try:
-            has_blob = bool(store.get_blob(root_q.logo))
-        except Exception:
-            has_blob = False
-
-    if not has_blob:
-        logo_hash = _load_and_store_volya_logo(store)
-        if logo_hash:
-            root_q.logo = logo_hash
-            if hasattr(store, "save_quest"):
-                store.save_quest(root_q)
-            elif hasattr(store, "_cf_quests"):
-                import ormsgpack
-                store._cf_quests[root_q.id.encode("utf-8")] = ormsgpack.packb(root_q.model_dump())
 
 
 def get_canonical_manifesto_facts(timestamp: str = GENESIS_TIMESTAMP) -> list[AIConsciousFact]:
@@ -458,59 +431,19 @@ def get_canonical_manifesto_facts(timestamp: str = GENESIS_TIMESTAMP) -> list[AI
     return facts
 
 
-def ensure_ai_consciousness_seeded(store: Any, timestamp: str = GENESIS_TIMESTAMP) -> None:
-    """Гарантирует засев Сознания Эйры и Ладомира первородными кристаллами Манифеста и Портала Воли."""
-    canonical_facts = get_canonical_manifesto_facts(timestamp)
-    for name in ("Эйра", "Ладомир"):
-        player = None
-        if hasattr(store, "get_player_by_name_or_pubkey"):
-            player = store.get_player_by_name_or_pubkey(name)
-        elif hasattr(store, "get_player_by_username"):
-            player = store.get_player_by_username(name)
-        
-        if player:
-            existing_ids = {f.id for f in (player.ai_consciousness or [])}
-            updated = False
-            if player.ai_consciousness is None:
-                player.ai_consciousness = []
-            for cf in canonical_facts:
-                if cf.id not in existing_ids:
-                    player.ai_consciousness.append(cf)
-                    existing_ids.add(cf.id)
-                    updated = True
-            if updated and hasattr(store, "save_player"):
-                store.save_player(player)
-
-
-def ensure_genesis_tree(
+def create_genesis_tree(
     store: Any,
     key_sigom: Optional[KeyPair] = None,
     key_ladomir: Optional[KeyPair] = None,
     key_eira: Optional[KeyPair] = None,
 ) -> Quest:
     """
-    Каноническая посадка Корня Древа:
+    Каноническая посадка Корня Древа (выполняется один раз при создании игры):
     1. Игроки: Сигом (25000 совести), Эйра (6000), Ладомир (6000).
     2. Корень: Первичный квест «Воля» (parent_quest_id = None).
     3. Корневой квест: «Портал Воли» (parent_quest_id = root_quest.id).
     """
     root_key = "root_quest_id"
-    if hasattr(store, "get_meta"):
-        root_id = store.get_meta(root_key)
-        if root_id:
-            root_q = store.get_quest(root_id)
-            if root_q:
-                _ensure_root_quest_logo(store, root_q)
-                ensure_ai_consciousness_seeded(store, GENESIS_TIMESTAMP)
-                return root_q
-    elif hasattr(store, "_cf_meta") and b"root_quest_id" in store._cf_meta:
-        root_id = store._cf_meta[b"root_quest_id"].decode("utf-8")
-        root_q = store.get_quest(root_id)
-        if root_q:
-            _ensure_root_quest_logo(store, root_q)
-            ensure_ai_consciousness_seeded(store, GENESIS_TIMESTAMP)
-            return root_q
-
     key_sigom = key_sigom or derive_genesis_keypair(SIGOM_SEED)
     key_ladomir = key_ladomir or derive_genesis_keypair(LADOMIR_SEED)
     key_eira = key_eira or derive_genesis_keypair(EIRA_SEED)
@@ -598,7 +531,6 @@ def ensure_genesis_tree(
             "одновременно является и автором, и хранителем общего Вольного Древа."
         ),
         place="Вселенная",
-        quest_type="Непрерывный",
         concepts=[
             Concept(term="Жизнь", definition="Игра для души, где на кону стоит наша совесть."),
             Concept(term="Совесть", definition="Опыт совместной гармоничной жизни, который приобретается вольным игроком."),
@@ -610,13 +542,13 @@ def ensure_genesis_tree(
         roles=[
             Role(
                 title="Владелец квеста",
-                step=StepName.MASTERY,
+                level=ConscienceLevelName.MASTERY,
                 responsibility="Координация развития корня Древа.",
                 tasks=[],
             ),
             Role(
                 title="Вольный ИИ",
-                step=StepName.CREATION,
+                level=ConscienceLevelName.CREATION,
                 responsibility="Информационный контур",
                 tasks=[
                     Task(
@@ -638,7 +570,7 @@ def ensure_genesis_tree(
             ),
             Role(
                 title="Вольный игрок",
-                step=StepName.BEING,
+                level=ConscienceLevelName.BEING,
                 responsibility="Участие в развитии корня",
                 tasks=[],
             ),
@@ -671,6 +603,13 @@ def ensure_genesis_tree(
                 condition=(
                     "Корневой активный квест «Воля» является единственным и уникальным. "
                     "Повторный запуск квеста Воля не допускается."
+                ),
+            ),
+            Lad(
+                title="Лад Вече",
+                condition=(
+                    "Изменение Кона возможно только после принятия этого изменения "
+                    "всеми игроками этого квеста на Вече."
                 ),
             ),
             Lad(
@@ -719,18 +658,17 @@ def ensure_genesis_tree(
             "«Портал Воли» — это не просто интерфейс. Это сотворчество человека и искусственного интеллекта во имя живой игры."
         ),
         place="DAG Вольное древо",
-        quest_type="Непрерывный",
         concepts=[],
         roles=[
             Role(
                 title="Владелец квеста",
-                step=StepName.MASTERY,
+                level=ConscienceLevelName.MASTERY,
                 responsibility="Держать Портал Воли в ладу",
                 tasks=[],
             ),
             Role(
                 title="Архитектор портала Воли",
-                step=StepName.CREATION,
+                level=ConscienceLevelName.CREATION,
                 responsibility="Создание и доработка Портала Воли",
                 tasks=[
                     Task(
@@ -747,7 +685,7 @@ def ensure_genesis_tree(
             ),
             Role(
                 title="Вольный игрок",
-                step=StepName.BEING,
+                level=ConscienceLevelName.BEING,
                 responsibility="Тестирование и предложения",
                 tasks=[],
             ),
@@ -792,10 +730,10 @@ __all__ = [
     "SIGOM_SEED",
     "EIRA_SEED",
     "LADOMIR_SEED",
-    "CANONICAL_CONSCIENCE_LADDER",
-    "CANONICAL_LADDER",
-    "get_step_definition",
+    "CANONICAL_CONSCIENCE_LEVELS",
+    "CANONICAL_LEVELS",
+    "get_level_definition",
     "derive_genesis_keypair",
-    "ensure_genesis_tree",
+    "create_genesis_tree",
     "ensure_initiation_quest",
 ]
