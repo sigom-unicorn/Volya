@@ -14,8 +14,8 @@ def test_readonly_kon_and_tree_tools(temp_store_with_genesis):
     res_conscience = tools.get_kon_concept("Совесть")
     assert "Опыт совместной гармоничной жизни" in res_conscience
     assert "Каноническое понятие Кона «Совесть»" in res_conscience
-    assert "Игра для души, где на кону стоит наша совесть" in tools.get_kon_concept("жизнь")
-    assert "Условие, которое по душе всем участникам" in tools.get_kon_concept("Лад")
+    assert "Игра для Души." in tools.get_kon_concept("жизнь")
+    assert "Условие, которое по Душе всем участникам" in tools.get_kon_concept("Лад")
     res_unknown = tools.get_kon_concept("Закон")
     assert "не зафиксировано в Коне Воли" in res_unknown
     assert "Базовые понятия Кона Воли" in res_unknown
@@ -55,7 +55,7 @@ def test_eira_player_init_and_tools_list(temp_store_with_genesis):
 
     # Проверка вызова диспетчера инструментов
     res = player.tools.execute_tool("get_kon_concept", {"term": "Лад"})
-    assert "Условие, которое по душе всем участникам" in res
+    assert "Условие, которое по Душе всем участникам" in res
 
 
 def test_subconscious_tools_read_and_write(temp_store_with_genesis):
@@ -229,7 +229,7 @@ def test_ai_consciousness_manifesto_seeded(temp_store_with_genesis):
 
     # 4. Поиск по тегу #артефакты
     res_artifacts = tools.read_ai_consciousness(tags="#артефакты")
-    assert "Плоды Души мастера" in res_artifacts
+    assert "плоды индивидуального мастерства" in res_artifacts
     assert "Ресурсы" in res_artifacts
 
     # 5. Запись нового знания

@@ -90,7 +90,7 @@ def test_eira_prompt_for_dialogue_and_conversation(temp_store_with_genesis):
     assert "Задача: «Помощь в развитии Портала»" in prompt
     assert "Голосующий" not in prompt
     assert "=== КОРНЕВЫЕ ПОНЯТИЯ КОНА ВОЛИ" in prompt
-    assert "Жизнь: Игра для души, где на кону стоит наша совесть." in prompt
+    assert "Жизнь: Игра для Души." in prompt
     assert "Совесть: Опыт совместной гармоничной жизни" in prompt
     assert "=== ГЛАВНАЯ ИНСТРУКЦИЯ ИСПОЛНИТЕЛЬНОМУ ЯДРУ ===" in prompt
 
