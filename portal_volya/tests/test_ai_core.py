@@ -15,7 +15,7 @@ from portal_volya.ai_core.flow_memory import (
 from portal_volya.ai_core.prompt import build_flow_memory_prompt_section
 from portal_volya.ai_core.tools import AIConsciousnessTools
 from portal_volya.core.genesis import EIRA_SEED, LADOMIR_SEED, derive_genesis_keypair
-from portal_volya.core.models import DropKind, FlowKind, FlowSummary
+from portal_volya.core.models import DropKind, FlowSummary
 from portal_volya.ladomir.player import LadomirPlayer, LadomirReply
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.node import VolyaNode
@@ -93,16 +93,13 @@ def test_triad_crystallizes_flow_memory_for_ladomir():
             lad_pk = derive_genesis_keypair(LADOMIR_SEED).public_hex
             flow = node.create_quest_flow(
                 quest_id="quest-volya-root",
-                kind=FlowKind.CONVERSATION,
                 title="Беседа памяти",
-                participants=[eira_pk, lad_pk],
             )
 
             for i in range(SUMMARY_THRESHOLD):
                 node.add_drop(
                     quest_id="quest-volya-root",
                     flow_id=flow.id,
-                    flow_kind=FlowKind.CONVERSATION,
                     kind=DropKind.TEXT,
                     content=f"Мысль номер {i}",
                     created_at=f"2026-12-25T10:{i:02d}:00Z",

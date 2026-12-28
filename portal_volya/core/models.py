@@ -10,8 +10,7 @@
    - «Дом», «Склад», «Дары природы», «Мастерская», «Гончарка», «Театр»...
    - Квест Вече (не склоняется!) — временный дочерний квест для согласования изменения Кона.
 4. Потоки сока Древа:
-   - Диалог (доступ только участникам диалога)
-   - Беседа (доступ всем игрокам квеста, в котором запущена беседа)
+   - Поток сотворчества квеста — открыт всем игрокам квеста (доступ по ролям квеста)
 5. Капли сока Древа (кванты сотворчества):
    - Слово и Образ: Текст, Аудио, Видео, Документ
    - Дело и Экономика: Ресурс, Инструмент, Артефакт (Плод Души мастера)!
@@ -112,11 +111,6 @@ class Quest(BaseModel):
 # 3. ПОТОКИ СОКА ДРЕВА И КАПЛИ
 # =====================================================================
 
-class FlowKind(str, Enum):
-    DIALOGUE = "Диалог"         # Диалог участников (доступ только тем игрокам, кто участвует в диалоге)
-    CONVERSATION = "Беседа"     # Беседа квеста (доступ всем игрокам квеста, в котором запущена беседа)
-
-
 class DropKind(str, Enum):
     # Слово и Образ
     TEXT = "Текст"
@@ -137,11 +131,9 @@ class FlowDrop(BaseModel):
     id: str                         # Blake3 хэш тела капли
     quest_id: str                   # К какому квесту Древа принадлежит поток
     flow_id: str                    # Идентификатор нити потока
-    flow_kind: FlowKind             # Форма потока (Диалог или Беседа)
     kind: DropKind                  # Вид капли (Текст, Аудио, Ресурс, Инструмент, Артефакт...)
     author_pubkey: str              # Автор капли
     author_name: str                # Вольное имя автора
-    recipients: list[str] = Field(default_factory=list) # Участники диалога (для FlowKind.DIALOGUE)
     content: str                    # Текст мысли или название/описание вещи
     details: dict[str, Any] = Field(default_factory=dict) # Доп. свойства (напр. свойства артефакта, кол-во ресурса)
     media_hash: Optional[str] = None # Blake3 хэш медиафайла в локальном P2P-хранилище
@@ -158,13 +150,11 @@ class FlowSummary(BaseModel):
 
 
 class QuestFlow(BaseModel):
-    """Нить сотворчества в квесте."""
+    """Поток сотворчества в квесте — открыт всем игрокам квеста."""
     id: str
     quest_id: Optional[str] = None
-    kind: FlowKind
     title: str
     initiator_pubkey: str
-    participants: list[str] = Field(default_factory=list)
     drops: list[FlowDrop] = Field(default_factory=list)
     summaries: list[FlowSummary] = Field(default_factory=list)
     created_at: str
@@ -253,7 +243,6 @@ __all__ = [
     "Kon",
     "Quest",
     # Потоки и Капли
-    "FlowKind",
     "DropKind",
     "FlowDrop",
     "FlowSummary",

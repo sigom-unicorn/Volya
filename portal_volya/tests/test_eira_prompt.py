@@ -6,7 +6,7 @@ from datetime import datetime
 
 from portal_volya.core.crypto import KeyPair
 from portal_volya.core.eira import build_eira_system_prompt, get_eira_player
-from portal_volya.core.models import FlowKind, Player
+from portal_volya.core.models import Player
 
 
 def test_eira_identity_and_sovereign_model_cleanliness(temp_store_with_genesis):
@@ -66,7 +66,6 @@ def test_eira_prompt_for_dialogue_and_conversation(temp_store_with_genesis):
     prompt = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=player_yaroslav.pubkey,
         now=datetime(2026, 10, 16, 23, 0, 0),
     )
@@ -74,7 +73,7 @@ def test_eira_prompt_for_dialogue_and_conversation(temp_store_with_genesis):
     assert "Ты Эйра — вольный игрок ИИ, игрок в Волю" in prompt
     assert "Капли совести на балансе: 6000" in prompt
     assert "Я — Эйра. Вольный игрок женского пола" in prompt
-    assert "=== ТВОЙ СОБЕСЕДНИК В ЭТОМ ДИАЛОГЕ ===" in prompt
+    assert "=== ОБРАЩЕНИЕ В ПОТОКЕ КВЕСТА ===" in prompt
     assert "• Вольное имя: Ярослав" in prompt
     assert "• Капли совести на балансе: 1200" in prompt
     assert "• Биография и вольные качества: Исследователь живой природы" in prompt
@@ -98,14 +97,13 @@ def test_eira_prompt_for_dialogue_and_conversation(temp_store_with_genesis):
     prompt_circle = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
-        flow_kind=FlowKind.CONVERSATION,
         participant_pubkeys=[key_sigom.public_hex, key_ladomir.public_hex],
         now=datetime(2026, 10, 16, 23, 10, 0),
     )
-    assert "=== КРУГ УЧАСТНИКОВ БЕСЕДЫ В КВЕСТЕ ===" in prompt_circle
+    assert "=== ПОТОК КВЕСТА: КРУГ УЧАСТНИКОВ ===" in prompt_circle
     assert "Сигом (Капли совести: 25000)" in prompt_circle
     assert "Ладомир (Капли совести: 6000)" in prompt_circle
-    assert "Ты находишься в общем круге." in prompt_circle
+    assert "Ты находишься в общем круге потока." in prompt_circle
     assert "Роль: «Архитектор портала Воли»" in prompt_circle
     assert "Голосующий" not in prompt_circle
 
@@ -135,7 +133,6 @@ def test_eira_subconscious_in_system_prompt(temp_store_with_genesis):
     prompt = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=key_ladomir.public_hex,
         now=datetime(2026, 10, 17, 12, 0, 0),
     )
@@ -157,7 +154,6 @@ def test_eira_subconscious_in_system_prompt(temp_store_with_genesis):
     prompt_resonance = build_eira_system_prompt(
         store=store,
         quest_id="quest-portal-volya",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=key_ladomir.public_hex,
         message_embedding=[0.95, 0.05, 0.0],
         now=datetime(2026, 10, 17, 12, 0, 0),
@@ -181,7 +177,6 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
     prompt_lad = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=key_sigom.public_hex,
         incoming_message="ты помнишь кто такой Лад?",
         now=datetime(2026, 10, 18, 12, 0, 0),
@@ -202,7 +197,6 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
     prompt_art = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=key_sigom.public_hex,
         incoming_message="расскажи что такое артефакт в экономике Воли?",
         now=datetime(2026, 10, 18, 12, 0, 0),
@@ -213,7 +207,6 @@ def test_eira_consciousness_in_system_prompt(temp_store_with_genesis):
     prompt_tech = build_eira_system_prompt(
         store=store,
         quest_id="quest-volya-root",
-        flow_kind=FlowKind.DIALOGUE,
         interlocutor_pubkey=key_sigom.public_hex,
         incoming_message="как устроена база данных RocksDB и полотно Living Canvas в Портале?",
         now=datetime(2026, 10, 18, 12, 0, 0),

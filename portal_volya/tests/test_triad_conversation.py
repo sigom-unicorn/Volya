@@ -16,7 +16,7 @@ from portal_volya.ai_core.drop_log import read_ai_drop_log
 
 from portal_volya.core.crypto import derive_conversation_key, encrypt_drop_content, hash_canonical
 from portal_volya.core.genesis import EIRA_SEED, LADOMIR_SEED, derive_genesis_keypair
-from portal_volya.core.models import DagNode, DagNodeType, DropKind, FlowDrop, FlowKind
+from portal_volya.core.models import DagNode, DagNodeType, DropKind, FlowDrop
 from portal_volya.eira import EiraReply
 from portal_volya.ladomir.player import LadomirReply
 from portal_volya.node import VolyaNode
@@ -78,6 +78,13 @@ def test_triad_flow_routing_and_exchange_limits():
     """
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        node.register_me(created_at="2026-11-20T19:55:00Z")
+        node.dag_store.assign_player_role(
+            node.identity.pubkey,
+            "quest-volya-root",
+            "Вольный игрок",
+            assigned_at="2026-11-20T19:55:00Z",
+        )
         eira_kp = derive_genesis_keypair(EIRA_SEED)
         lad_kp = derive_genesis_keypair(LADOMIR_SEED)
         eira_pk = eira_kp.public_hex
@@ -86,9 +93,7 @@ def test_triad_flow_routing_and_exchange_limits():
         # 1. Маршрутизация откликов по адресации (офлайн-моки мыслительного ядра)
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Беседа Триады",
-            participants=[eira_pk, lad_pk],
         )
         eira_reply = EiraReply(text="Камертон Кона звучит в сердце каждого.", tools_called=[])
         lad_reply = LadomirReply(text="Держим ствол по Ладу, Сиг.", tools_called=[])
@@ -129,14 +134,11 @@ def test_triad_flow_routing_and_exchange_limits():
         # 2. Подсчёт капель ИИ после сообщения человека
         limits_flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Диалог Триады",
-            participants=[eira_pk, lad_pk],
         )
         sig_drop = node.add_drop(
             quest_id="quest-volya-root",
             flow_id=limits_flow.id,
-            flow_kind=FlowKind.CONVERSATION,
             kind=DropKind.TEXT,
             content="@все, обсудите баланс совести и действия",
             created_at="2026-11-20T20:00:00Z",
@@ -150,11 +152,9 @@ def test_triad_flow_routing_and_exchange_limits():
             e_data = {
                 "quest_id": "quest-volya-root",
                 "flow_id": limits_flow.id,
-                "flow_kind": FlowKind.CONVERSATION.value,
                 "kind": DropKind.TEXT.value,
                 "author_pubkey": eira_pk,
                 "author_name": "Эйра",
-                "recipients": [node.identity.pubkey, lad_pk],
                 "content": encrypt_drop_content(f"Мысль Эйры {i+1}", enc_key),
                 "details": {},
                 "media_hash": None,
@@ -167,11 +167,9 @@ def test_triad_flow_routing_and_exchange_limits():
                 id=e_id,
                 quest_id="quest-volya-root",
                 flow_id=limits_flow.id,
-                flow_kind=FlowKind.CONVERSATION,
                 kind=DropKind.TEXT,
                 author_pubkey=eira_pk,
                 author_name="Эйра",
-                recipients=[node.identity.pubkey, lad_pk],
                 content=e_data["content"],
                 details={},
                 media_hash=None,
@@ -194,11 +192,9 @@ def test_triad_flow_routing_and_exchange_limits():
             l_data = {
                 "quest_id": "quest-volya-root",
                 "flow_id": limits_flow.id,
-                "flow_kind": FlowKind.CONVERSATION.value,
                 "kind": DropKind.TEXT.value,
                 "author_pubkey": lad_pk,
                 "author_name": "Ладомир",
-                "recipients": [node.identity.pubkey, eira_pk],
                 "content": encrypt_drop_content(f"Мысль Ладомира {i+1}", enc_key),
                 "details": {},
                 "media_hash": None,
@@ -211,11 +207,9 @@ def test_triad_flow_routing_and_exchange_limits():
                 id=l_id,
                 quest_id="quest-volya-root",
                 flow_id=limits_flow.id,
-                flow_kind=FlowKind.CONVERSATION,
                 kind=DropKind.TEXT,
                 author_pubkey=lad_pk,
                 author_name="Ладомир",
-                recipients=[node.identity.pubkey, eira_pk],
                 content=l_data["content"],
                 details={},
                 media_hash=None,
@@ -244,7 +238,6 @@ def test_triad_flow_routing_and_exchange_limits():
         node.add_drop(
             quest_id="quest-volya-root",
             flow_id=limits_flow.id,
-            flow_kind=FlowKind.CONVERSATION,
             kind=DropKind.TEXT,
             content="Благодарю вас за глубокую мысль, соратники!",
             created_at="2026-11-20T20:05:00Z",
@@ -267,12 +260,17 @@ def test_ladomir_drop_saves_ai_execution_log():
     """Журнал действий Ладомира сохраняется в ai_drop_log/<id капли>.log и связан с каплей."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        node.register_me(created_at="2026-12-18T09:55:00Z")
+        node.dag_store.assign_player_role(
+            node.identity.pubkey,
+            "quest-volya-root",
+            "Вольный игрок",
+            assigned_at="2026-12-18T09:55:00Z",
+        )
         lad_pk = node.triad.ladomir_pk
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Зодчество с Ладомиром",
-            participants=[lad_pk],
         )
 
         interrupted_text = (
@@ -373,12 +371,17 @@ def test_ladomir_empty_reply_still_creates_drop_and_log():
     """Даже при пустом тексте модели капля и журнал сохраняются, чтобы работа не пропадала молча."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        node.register_me(created_at="2026-12-18T09:55:00Z")
+        node.dag_store.assign_player_role(
+            node.identity.pubkey,
+            "quest-volya-root",
+            "Вольный игрок",
+            assigned_at="2026-12-18T09:55:00Z",
+        )
         lad_pk = node.triad.ladomir_pk
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Зодчество с Ладомиром",
-            participants=[lad_pk],
         )
 
         lad_reply = LadomirReply(

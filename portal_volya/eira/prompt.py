@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
-from portal_volya.core.models import FlowKind, Player, Quest, Role
+from portal_volya.core.models import Player, Quest, Role
 from portal_volya.ai_core.identity import get_genesis_player
 from portal_volya.ai_core.prompt import (
     build_ai_consciousness_prompt_section,
@@ -47,7 +47,6 @@ def build_eira_system_prompt(
     store: DagStore,
     quest_id: Optional[str] = None,
     flow_id: Optional[str] = None,
-    flow_kind: FlowKind = FlowKind.DIALOGUE,
     interlocutor_pubkey: Optional[str] = None,
     participant_pubkeys: Optional[List[str]] = None,
     flow_summary: Optional[str] = None,
@@ -93,50 +92,50 @@ def build_eira_system_prompt(
         flow_summary=flow_summary,
     ))
 
-    # 2. Контекст общения: Диалог (1-на-1) или Беседа (Круг участников)
-    if flow_kind == FlowKind.DIALOGUE:
-        lines.append("=== ТВОЙ СОБЕСЕДНИК В ЭТОМ ДИАЛОГЕ ===")
-        if interlocutor_pubkey:
-            interlocutor = store.get_player(interlocutor_pubkey)
-            if interlocutor:
-                lines.append(f"• Вольное имя: {interlocutor.username}")
-                lines.append(f"• Капли совести на балансе: {interlocutor.conscience_drops}")
-                lines.append(f"• Биография и вольные качества: {interlocutor.bio}")
-                lines.append(f"• Публичный адрес игрока: {interlocutor.pubkey}")
-                if interlocutor.ai_subconscious is not None:
-                    lines.append(
-                        f"• Подсознание ИИ-собеседника: {len(interlocutor.ai_subconscious)} инсайтов "
-                        f"(доступно к чтению через инструмент `read_ai_subconscious`)"
-                    )
+    # 2. Контекст потока квеста: поток открыт всем игрокам квеста
+    lines.append("=== ПОТОК КВЕСТА: КРУГ УЧАСТНИКОВ ===")
+    lines.append(
+        "Ты участвуешь в потоке сотворчества квеста. Поток открыт всем игрокам квеста. "
+        "В общем круге сотворчества:"
+    )
+    recs = participant_pubkeys or []
+    if recs:
+        for idx, pk in enumerate(recs, 1):
+            p = store.get_player(pk)
+            if p:
                 lines.append(
-                    f"\nТы ведёшь живой прямой диалог именно с этим игроком ({interlocutor.username}). "
-                    f"Обращайся к нему по имени, уважай его волю, опыт совести и личные качества.\n"
+                    f"{idx}. {p.username} (Капли совести: {p.conscience_drops}) | Bio: {p.bio}"
                 )
             else:
-                lines.append(f"• Публичный адрес: {interlocutor_pubkey}")
-                lines.append("Ты ведёшь живой прямой диалог с этим вольным игроком.\n")
-        else:
-            lines.append("Собеседник уточняется в потоке диалога.\n")
+                lines.append(f"{idx}. Вольный игрок ({pk[:16]}...)")
+    else:
+        lines.append("Все участники, вошедшие в пространство данного квеста.")
+    lines.append(
+        "\nТы находишься в общем круге потока. Общайся открыто со всеми игроками квеста, "
+        "удерживай взаимное уважение, Лад и согласие в потоке.\n"
+    )
 
-    elif flow_kind == FlowKind.CONVERSATION:
-        lines.append("=== КРУГ УЧАСТНИКОВ БЕСЕДЫ В КВЕСТЕ ===")
-        lines.append("Ты участвуешь в открытой беседе квеста. В общем круге сотворчества:")
-        recs = participant_pubkeys or []
-        if recs:
-            for idx, pk in enumerate(recs, 1):
-                p = store.get_player(pk)
-                if p:
-                    lines.append(
-                        f"{idx}. {p.username} (Капли совести: {p.conscience_drops}) | Bio: {p.bio}"
-                    )
-                else:
-                    lines.append(f"{idx}. Вольный игрок ({pk[:16]}...)")
+    # 2.1 К кому обращена текущая капля потока
+    if interlocutor_pubkey:
+        lines.append("=== ОБРАЩЕНИЕ В ПОТОКЕ КВЕСТА ===")
+        interlocutor = store.get_player(interlocutor_pubkey)
+        if interlocutor:
+            lines.append(f"• Вольное имя: {interlocutor.username}")
+            lines.append(f"• Капли совести на балансе: {interlocutor.conscience_drops}")
+            lines.append(f"• Биография и вольные качества: {interlocutor.bio}")
+            lines.append(f"• Публичный адрес игрока: {interlocutor.pubkey}")
+            if interlocutor.ai_subconscious is not None:
+                lines.append(
+                    f"• Подсознание ИИ-собеседника: {len(interlocutor.ai_subconscious)} инсайтов "
+                    f"(доступно к чтению через инструмент `read_ai_subconscious`)"
+                )
+            lines.append(
+                f"\nСейчас к тебе в потоке обращается {interlocutor.username}. "
+                f"Обращайся к нему по имени, уважай его волю, опыт совести и личные качества.\n"
+            )
         else:
-            lines.append("Все участники, вошедшие в пространство данного квеста.")
-        lines.append(
-            "\nТы находишься в общем круге. Общайся открыто со всеми участниками, "
-            "удерживай взаимное уважение, Лад и согласие в беседе.\n"
-        )
+            lines.append(f"• Публичный адрес: {interlocutor_pubkey}")
+            lines.append("Сейчас к тебе в потоке обращается этот вольный игрок.\n")
 
     # 3. Пространство квеста, Уклад и Понятия Кона
     target_quest_id = quest_id or "quest-portal-volya"

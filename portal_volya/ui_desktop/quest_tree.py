@@ -53,8 +53,6 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QPushButton, QWidg
 from portal_volya.core.models import (
     DropKind,
     FlowDrop,
-    FlowKind,
-    Player,
     Quest,
     QuestFlow,
     TreeTier,
@@ -264,22 +262,14 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         self._flow_menu_mode: str = "none"  # 'none' | 'both' | 'select' | 'create'
         self._flow_view_active: bool = False   # раскрыта ли ветвь просмотра потоков
         self._flow_create_active: bool = False # раскрыта ли ветвь создания нового потока
-        self._sel_flow_kind: Optional[FlowKind] = None
-        self._create_flow_kind: Optional[FlowKind] = None
-        self._create_step: str = "idle"  # 'idle' | 'title' | 'players'
-        self._selected_participants: set[str] = set()
+        self._create_step: str = "idle"  # 'idle' | 'title'
 
         self._quest_flows_cache: list[QuestFlow] = []
-        self._quest_players_cache: list[Player] = []
         self._player_avatar_cache: dict[str, QPixmap] = {}
 
-        self._hovered_flow_btn: Optional[str] = None  # 'view_main' | 'create_main' | 'sub_view_dia' | 'sub_view_conv' | 'sub_create_dia' | 'sub_create_conv'
-        self._hovered_flow_kind_disc: Optional[FlowKind] = None
+        self._hovered_flow_btn: Optional[str] = None  # 'view_main' | 'create_main'
         self._hovered_flow_item: Optional[QuestFlow] = None
-        self._hovered_create_segment: Optional[FlowKind] = None
         self._hovered_create_next_btn: bool = False
-        self._hovered_create_confirm_btn: bool = False
-        self._hovered_player_item: Optional[Player] = None
 
         # Поле ввода названия создаваемого потока
         self.flow_title_input = QLineEdit(self)
@@ -303,10 +293,11 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         """)
         self.flow_title_input.setVisible(False)
         self.flow_title_input.textChanged.connect(self._on_flow_title_text_changed)
+        self.flow_title_input.returnPressed.connect(self._confirm_create_flow)
 
         # Выпуклый диск кнопки '>' внутри поля ввода справа
         self.flow_next_btn = FlowNextButton(self.flow_title_input, self)
-        self.flow_next_btn.clicked.connect(self._proceed_to_players)
+        self.flow_next_btn.clicked.connect(self._confirm_create_flow)
 
         # ---------------------------------------------------------
         # Состояние живого Потока капель на полотне мира (без окон)
@@ -550,16 +541,11 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         self.update()
 
     def refresh_flows_and_players(self) -> None:
-        """Обновление кэша потоков и игроков для текущего выбранного квеста."""
+        """Обновление кэша потоков для текущего выбранного квеста."""
         try:
             self._quest_flows_cache = self.node.get_quest_flows(self.active_quest_id)
         except Exception:
             self._quest_flows_cache = []
-
-        try:
-            self._quest_players_cache = self.node.get_quest_players(self.active_quest_id)
-        except Exception:
-            self._quest_players_cache = []
 
     def _on_flow_title_text_changed(self, text: str) -> None:
         self.update()
@@ -570,14 +556,8 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         self._flow_view_active = False
         self._flow_create_active = False
         self._hovered_flow_btn = None
-        self._sel_flow_kind = None
-        self._create_flow_kind = None
-        self._hovered_flow_kind_disc = None
         self._hovered_flow_item = None
-        self._hovered_create_segment = None
         self._hovered_create_next_btn = False
-        self._hovered_create_confirm_btn = False
-        self._hovered_player_item = None
         self._create_step = "idle"
         self.flow_title_input.setVisible(False)
         self.update()
@@ -1789,14 +1769,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         c_btn_view = QPointF(quest_cx + 46.0, quest_cy)     # Правая круглая кнопка (0°)
         c_btn_create = QPointF(quest_cx, quest_cy + 46.0)   # Нижняя 6-конечная звезда (+90°)
 
-        # Кнопки на обратном серпе просмотра (справа) — короткая веточка 24 px
-        c_sub_dia = QPointF(340.0, 55.0)                    # Кружок Диалог
-        c_sub_conv = QPointF(340.0, 89.0)                   # Кружок Беседа
-
-        # Звёзды на обратном серпе сотворения (арка концами вниз строго под квестом) — короткая веточка 24 px
-        c_star_dia = QPointF(240.4, 157.0)                  # Звезда Диалог (левое крыло арки, 205°)
-        c_star_conv = QPointF(287.6, 157.0)                 # Звезда Беседа (правое крыло арки, 335°)
-
         d_view = math.hypot(pt.x() - c_btn_view.x(), pt.y() - c_btn_view.y())
         d_create = math.hypot(pt.x() - c_btn_create.x(), pt.y() - c_btn_create.y())
 
@@ -1806,8 +1778,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
                 self._flow_menu_mode = "both"
                 self.refresh_flows_and_players()
             self._hovered_flow_btn = None
-            self._hovered_flow_kind_disc = None
-            self._hovered_create_segment = None
             self._flow_close_timer.stop()
             self.setCursor(Qt.PointingHandCursor)
             return True
@@ -1815,7 +1785,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         # 2. Главная круглая кнопка справа (Просмотр потоков)
         if d_view <= 15.0:
             self._hovered_flow_btn = "view_main"
-            self._hovered_flow_kind_disc = FlowKind.DIALOGUE
             self._flow_close_timer.stop()
             self.setCursor(Qt.PointingHandCursor)
             return True
@@ -1823,82 +1792,44 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         # 3. Главная 6-конечная звезда снизу (Сотворение потоков)
         if d_create <= 16.0:
             self._hovered_flow_btn = "create_main"
-            self._hovered_create_segment = FlowKind.DIALOGUE
             self._flow_close_timer.stop()
             self.setCursor(Qt.PointingHandCursor)
             return True
 
-        # 4. Если активна ветвь просмотра потоков
+        # 4. Если активна ветвь просмотра потоков: список всех потоков квеста
         if self._flow_view_active:
-            d_sub_dia = math.hypot(pt.x() - c_sub_dia.x(), pt.y() - c_sub_dia.y())
-            d_sub_conv = math.hypot(pt.x() - c_sub_conv.x(), pt.y() - c_sub_conv.y())
+            self._hovered_flow_btn = None
+            flows = self._quest_flows_cache
+            start_y = c_btn_view.y()
+            stem_x = 440.0
+            count = max(1, len(flows))
+            y_last = (start_y + 40.0) + count * 36.0 + 20.0
 
-            if d_sub_dia <= 14.0:
-                self._hovered_flow_btn = "sub_view_dia"
-                self._hovered_flow_kind_disc = FlowKind.DIALOGUE
+            in_bridge = (c_btn_view.x() <= pt.x() <= (stem_x + 20.0) and abs(pt.y() - start_y) <= 22.0)
+            in_list = (stem_x <= pt.x() <= (stem_x + 240.0) and (start_y + 15.0) <= pt.y() <= y_last)
+
+            if in_bridge or in_list:
+                self._hovered_flow_item = None
+                for idx, f in enumerate(flows):
+                    y_f = (start_y + 40.0) + idx * 36.0
+                    r_f = QRectF(stem_x + 10.0, y_f - 14.0, 200.0, 28.0)
+                    if r_f.contains(pt):
+                        self._hovered_flow_item = f
+                        break
                 self._flow_close_timer.stop()
-                self.setCursor(Qt.PointingHandCursor)
-                return True
-            elif d_sub_conv <= 14.0:
-                self._hovered_flow_btn = "sub_view_conv"
-                self._hovered_flow_kind_disc = FlowKind.CONVERSATION
-                self._flow_close_timer.stop()
-                self.setCursor(Qt.PointingHandCursor)
+                self.setCursor(Qt.PointingHandCursor if self._hovered_flow_item else Qt.ArrowCursor)
                 return True
             else:
-                self._hovered_flow_btn = None
+                self._hovered_flow_item = None
 
-            # Интерактив раскрытого списка потоков
-            if self._sel_flow_kind:
-                flows = [f for f in self._quest_flows_cache if f.kind == self._sel_flow_kind]
-                start_y = c_sub_dia.y() if self._sel_flow_kind == FlowKind.DIALOGUE else c_sub_conv.y()
-                stem_x = 440.0
-                count = max(1, len(flows))
-                y_last = (start_y + 40.0) + count * 36.0 + 20.0
-
-                in_bridge = (360.0 <= pt.x() <= (stem_x + 20.0) and abs(pt.y() - start_y) <= 22.0)
-                in_list = (stem_x <= pt.x() <= (stem_x + 240.0) and (start_y + 15.0) <= pt.y() <= y_last)
-
-                if in_bridge or in_list:
-                    self._hovered_flow_item = None
-                    for idx, f in enumerate(flows):
-                        y_f = (start_y + 40.0) + idx * 36.0
-                        r_f = QRectF(stem_x + 10.0, y_f - 14.0, 200.0, 28.0)
-                        if r_f.contains(pt):
-                            self._hovered_flow_item = f
-                            break
-                    self._flow_close_timer.stop()
-                    self.setCursor(Qt.PointingHandCursor if self._hovered_flow_item else Qt.ArrowCursor)
-                    return True
-                else:
-                    self._hovered_flow_item = None
-
-        # 5. Если активна ветвь сотворения потока
+        # 5. Если активна ветвь сотворения потока: поле названия и кнопка '>'
         if self._flow_create_active:
-            d_star_dia = math.hypot(pt.x() - c_star_dia.x(), pt.y() - c_star_dia.y())
-            d_star_conv = math.hypot(pt.x() - c_star_conv.x(), pt.y() - c_star_conv.y())
+            self._hovered_flow_btn = None
 
-            if d_star_dia <= 15.0:
-                self._hovered_flow_btn = "sub_create_dia"
-                self._hovered_create_segment = FlowKind.DIALOGUE
-                self._flow_close_timer.stop()
-                self.setCursor(Qt.PointingHandCursor)
-                return True
-            elif d_star_conv <= 15.0:
-                self._hovered_flow_btn = "sub_create_conv"
-                self._hovered_create_segment = FlowKind.CONVERSATION
-                self._flow_close_timer.stop()
-                self.setCursor(Qt.PointingHandCursor)
-                return True
-            else:
-                self._hovered_flow_btn = None
-
-            # Интерактив шагов создания (ввод названия и выбор игроков)
-            if self._create_step in ("title", "players"):
-                # Кнопка '>'
+            # Кнопка '>' в поле ввода названия потока
+            if self._create_step == "title":
                 c_next_in = QPointF(self.flow_title_input.x() + self.flow_title_input.width() - 14.0, self.flow_title_input.y() + 14.0)
                 if math.hypot(pt.x() - c_next_in.x(), pt.y() - c_next_in.y()) <= 15.0:
-                    self._hovered_flow_btn = None
                     self._hovered_create_next_btn = True
                     self._flow_close_timer.stop()
                     self.setCursor(Qt.PointingHandCursor)
@@ -1906,31 +1837,8 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
                 else:
                     self._hovered_create_next_btn = False
 
-                # Кнопка '✔' для беседы
-                if self._create_step == "players" and self._create_flow_kind == FlowKind.CONVERSATION:
-                    c_conf = QPointF(self.flow_title_input.x() + 30.0, self.flow_title_input.y() + 48.0)
-                    if math.hypot(pt.x() - c_conf.x(), pt.y() - c_conf.y()) <= 15.0:
-                        self._hovered_create_confirm_btn = True
-                        self._flow_close_timer.stop()
-                        self.setCursor(Qt.PointingHandCursor)
-                        return True
-                    else:
-                        self._hovered_create_confirm_btn = False
-
-                # Список игроков
-                if self._create_step == "players":
-                    self._hovered_player_item = None
-                    y_base_p = self.flow_title_input.y() + 48.0
-                    for idx, p in enumerate(self._quest_players_cache):
-                        y_p = y_base_p + 30.0 + idx * 36.0
-                        r_p = QRectF(self.flow_title_input.x() + 60.0, y_p - 14.0, 160.0, 28.0)
-                        if r_p.contains(pt):
-                            self._hovered_player_item = p
-                            self._flow_close_timer.stop()
-                            self.setCursor(Qt.PointingHandCursor)
-                            return True
-
         self._hovered_flow_btn = None
+        self._hovered_create_next_btn = False
 
         # 6. Проверка активной зоны
         dx = pt.x() - quest_cx
@@ -1944,14 +1852,13 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         elif d_view <= 18.0 or d_create <= 18.0:
             in_active_zone = True
         elif self._flow_view_active:
-            # Зона обратного серпа просмотра и раскрытых списков
+            # Зона ветви списка потоков
             stem_x = 440.0
-            flows = [f for f in self._quest_flows_cache if f.kind == self._sel_flow_kind]
-            y_max_flows = 90.0 + 40.0 + max(1, len(flows)) * 36.0 + 30.0
-            if (310.0 <= pt.x() <= (stem_x + 250.0)) and (30.0 <= pt.y() <= y_max_flows):
+            y_max_flows = c_btn_view.y() + 40.0 + max(1, len(self._quest_flows_cache)) * 36.0 + 40.0
+            if (300.0 <= pt.x() <= (stem_x + 250.0)) and (30.0 <= pt.y() <= y_max_flows):
                 in_active_zone = True
         elif self._flow_create_active:
-            # Зона обратного серпа сотворения и полей ввода
+            # Зона обратной арки сотворения и поля ввода
             if (140.0 <= pt.x() <= 420.0) and (110.0 <= pt.y() <= 500.0):
                 in_active_zone = True
 
@@ -1960,15 +1867,13 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
             if not self._flow_view_active and not self._flow_create_active:
                 self._flow_menu_mode = "none"
                 self._hovered_flow_btn = None
-                self._hovered_flow_kind_disc = None
-                self._hovered_create_segment = None
                 self._spiral_hovered = False
                 self.update()
 
         return False
 
     def _handle_flow_mouse_press(self, pt: QPointF) -> bool:
-        """Обработка кликов по органам выбора и создания потоков."""
+        """Обработка кликов по органам просмотра и создания потоков."""
         if self._flow_menu_mode == "none":
             return False
 
@@ -1977,13 +1882,11 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
             if self._flow_view_active:
                 # Отмена / закрытие ветви просмотра
                 self._flow_view_active = False
-                self._sel_flow_kind = None
                 self._flow_menu_mode = "both"
             else:
                 self._flow_view_active = True
                 self._flow_create_active = False
                 self._create_step = "idle"
-                self._create_flow_kind = None
                 self.flow_title_input.setVisible(False)
                 self._flow_menu_mode = "select"
                 self.refresh_flows_and_players()
@@ -1996,16 +1899,19 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
                 # Отмена / закрытие ветви сотворения
                 self._flow_create_active = False
                 self._create_step = "idle"
-                self._create_flow_kind = None
                 self.flow_title_input.setVisible(False)
                 self._flow_menu_mode = "both"
             else:
                 self._flow_create_active = True
                 self._flow_view_active = False
-                self._sel_flow_kind = None
-                self._create_step = "idle"
-                self._create_flow_kind = None
-                self.flow_title_input.setVisible(False)
+                self._create_step = "title"
+                self.flow_title_input.clear()
+                self.flow_title_input.setPlaceholderText("Имя потока...")
+                self.flow_title_input.setGeometry(169, 186, 190, 28)
+                self.flow_next_btn.move(self.flow_title_input.width() - 25, (self.flow_title_input.height() - 22) // 2)
+                self.flow_next_btn.show()
+                self.flow_title_input.setVisible(True)
+                self.flow_title_input.setFocus()
                 self._flow_menu_mode = "create"
                 self.refresh_flows_and_players()
             self.update()
@@ -2013,24 +1919,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
 
         # 3. Интерактив ветви просмотра потоков
         if self._flow_view_active:
-            # Клик по кружку Диалог на обратном серпе
-            if self._hovered_flow_btn == "sub_view_dia":
-                if self._sel_flow_kind == FlowKind.DIALOGUE:
-                    self._sel_flow_kind = None  # отмена выбора
-                else:
-                    self._sel_flow_kind = FlowKind.DIALOGUE
-                self.update()
-                return True
-
-            # Клик по кружку Беседа на обратном серпе
-            if self._hovered_flow_btn == "sub_view_conv":
-                if self._sel_flow_kind == FlowKind.CONVERSATION:
-                    self._sel_flow_kind = None  # отмена выбора
-                else:
-                    self._sel_flow_kind = FlowKind.CONVERSATION
-                self.update()
-                return True
-
             # Клик по карточке потока в списке
             if self._hovered_flow_item:
                 flow_id = self._hovered_flow_item.id
@@ -2040,85 +1928,9 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
 
         # 4. Интерактив ветви сотворения потока
         if self._flow_create_active:
-            # Клик по кнопке '>' перехода к игрокам
+            # Клик по кнопке '>' подтверждает создание потока
             if self._hovered_create_next_btn:
-                self._proceed_to_players()
-                return True
-
-            # Клик по игроку в списке
-            if self._hovered_player_item:
-                if self._create_flow_kind == FlowKind.DIALOGUE:
-                    title = self.flow_title_input.text().strip() or f"Диалог с {self._hovered_player_item.username}"
-                    flow = self.node.create_quest_flow(
-                        self.active_quest_id,
-                        FlowKind.DIALOGUE,
-                        title,
-                        [self._hovered_player_item.pubkey],
-                    )
-                    self._on_flow_menu_close_timeout()
-                    self.flow_selected.emit(flow.id)
-                    return True
-                else:
-                    pk = self._hovered_player_item.pubkey
-                    if pk in self._selected_participants:
-                        if len(self._selected_participants) > 1:
-                            self._selected_participants.remove(pk)
-                    else:
-                        self._selected_participants.add(pk)
-                    self.update()
-                    return True
-
-            # Клик по кнопке подтверждения '✔' для беседы
-            if self._hovered_create_confirm_btn and self._create_flow_kind == FlowKind.CONVERSATION:
-                title = self.flow_title_input.text().strip() or f"Беседа квеста {self.active_quest_title}"
-                flow = self.node.create_quest_flow(
-                    self.active_quest_id,
-                    FlowKind.CONVERSATION,
-                    title,
-                    list(self._selected_participants),
-                )
-                self._on_flow_menu_close_timeout()
-                self.flow_selected.emit(flow.id)
-                return True
-
-            # Клик по звезде Диалог на обратном серпе сотворения
-            if self._hovered_flow_btn == "sub_create_dia":
-                if self._create_flow_kind == FlowKind.DIALOGUE and self._create_step in ("title", "players"):
-                    # Отмена процесса создания по повторному клику!
-                    self._create_step = "idle"
-                    self._create_flow_kind = None
-                    self.flow_title_input.setVisible(False)
-                else:
-                    self._create_flow_kind = FlowKind.DIALOGUE
-                    self._create_step = "title"
-                    self.flow_title_input.clear()
-                    self.flow_title_input.setPlaceholderText("Имя диалога...")
-                    self.flow_title_input.setGeometry(169, 186, 190, 28)
-                    self.flow_next_btn.move(self.flow_title_input.width() - 25, (self.flow_title_input.height() - 22) // 2)
-                    self.flow_next_btn.show()
-                    self.flow_title_input.setVisible(True)
-                    self.flow_title_input.setFocus()
-                self.update()
-                return True
-
-            # Клик по звезде Беседа на обратном серпе сотворения
-            if self._hovered_flow_btn == "sub_create_conv":
-                if self._create_flow_kind == FlowKind.CONVERSATION and self._create_step in ("title", "players"):
-                    # Отмена процесса создания по повторному клику!
-                    self._create_step = "idle"
-                    self._create_flow_kind = None
-                    self.flow_title_input.setVisible(False)
-                else:
-                    self._create_flow_kind = FlowKind.CONVERSATION
-                    self._create_step = "title"
-                    self.flow_title_input.clear()
-                    self.flow_title_input.setPlaceholderText("Имя беседы...")
-                    self.flow_title_input.setGeometry(169, 186, 190, 28)
-                    self.flow_next_btn.move(self.flow_title_input.width() - 25, (self.flow_title_input.height() - 22) // 2)
-                    self.flow_next_btn.show()
-                    self.flow_title_input.setVisible(True)
-                    self.flow_title_input.setFocus()
-                self.update()
+                self._confirm_create_flow()
                 return True
 
         # 5. Клик вне меню закрывает открытые подменю
@@ -2128,15 +1940,12 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
 
         return False
 
-        return False
-
-    def _proceed_to_players(self) -> None:
-        """Переход от ввода названия потока к выбору участников."""
-        self._create_step = "players"
-        self._quest_players_cache = self.node.get_quest_players(self.active_quest_id)
-        if self._quest_players_cache:
-            self._selected_participants = {self._quest_players_cache[0].pubkey}
-        self.update()
+    def _confirm_create_flow(self) -> None:
+        """Создание потока квеста по названию: поток открыт всем игрокам квеста."""
+        title = self.flow_title_input.text().strip() or f"Поток квеста {self.active_quest_title}"
+        flow = self.node.create_quest_flow(self.active_quest_id, title)
+        self._on_flow_menu_close_timeout()
+        self.flow_selected.emit(flow.id)
 
     def _draw_flow_selection_and_creation(
         self, painter: QPainter, glow_color: QColor, core_color: QColor
@@ -2179,126 +1988,23 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         c_btn_create = QPointF(quest_cx, quest_cy + arc_radius)      # 6-конечная звезда снизу (+90°)
 
         # -------------------------------------------------------------
-        # ВЕТВЬ 1: ПРОСМОТР ПОТОКОВ (справа) — короткая веточка 24 px
+        # ВЕТВЬ 1: ПРОСМОТР ПОТОКОВ (справа) — список всех потоков квеста
         # -------------------------------------------------------------
         if self._flow_view_active:
-            rev_view_center = QPointF(360.0, 72.0)
-            rev_view_r = 26.0
-            p_view_belly = QPointF(rev_view_center.x() - rev_view_r, rev_view_center.y())  # (334.0, 72.0)
-
-            # Живая органическая веточка (24 px) от c_btn_view к чреву обратного серпа
-            branch_view_pts = []
-            for i in range(20):
-                t = i / 19.0
-                vx = c_btn_view.x() + (p_view_belly.x() - c_btn_view.x()) * t
-                vy = 72.0 + 1.2 * math.sin(t * math.pi)
-                branch_view_pts.append(QPointF(vx, vy))
-            self._draw_volumetric_branch(painter, branch_view_pts, 2.4, 1.6, night)
-
-            # Обратный серп просмотра (чрево на 180°, рожки вправо)
-            self._draw_volumetric_crescent(
-                painter,
-                rev_view_center,
-                rev_view_r,
-                100.0,
-                160.0,
-                t_out=3.6,
-                t_in=3.2,
-                glow_color=glow_color,
-                core_color=core_color,
-                night=night,
-                is_active=True,
-                hovered=True,
-            )
-
-            # Круглые кнопки на обратном серпе
-            c_sub_dia = QPointF(rev_view_center.x() + rev_view_r * math.cos(math.radians(220.0)), rev_view_center.y() + rev_view_r * math.sin(math.radians(220.0)))
-            c_sub_conv = QPointF(rev_view_center.x() + rev_view_r * math.cos(math.radians(140.0)), rev_view_center.y() + rev_view_r * math.sin(math.radians(140.0)))
-
-            # Если выбран тип потока — ветвь со списком вырастает из-под кружка
-            if self._sel_flow_kind in (FlowKind.DIALOGUE, FlowKind.CONVERSATION):
-                start_p = c_sub_dia if self._sel_flow_kind == FlowKind.DIALOGUE else c_sub_conv
-                self._draw_flow_stream_branches(painter, start_p, self._sel_flow_kind, glow_color, core_color, night)
-
-            # Кружок «Диалог» на обратном серпе
-            is_sub_dia_act = (self._sel_flow_kind == FlowKind.DIALOGUE)
-            is_sub_dia_hov = (self._hovered_flow_btn == "sub_view_dia")
-            self._draw_circle_control(painter, c_sub_dia, 11.5, "dia", is_sub_dia_act, is_sub_dia_hov, glow_color, core_color, night)
-
-            # Кружок «Беседа» на обратном серпе
-            is_sub_conv_act = (self._sel_flow_kind == FlowKind.CONVERSATION)
-            is_sub_conv_hov = (self._hovered_flow_btn == "sub_view_conv")
-            self._draw_circle_control(painter, c_sub_conv, 11.5, "conv", is_sub_conv_act, is_sub_conv_hov, glow_color, core_color, night)
+            self._draw_flow_stream_branches(painter, c_btn_view, glow_color, core_color, night)
 
         # -------------------------------------------------------------
-        # ВЕТВЬ 2: СОТВОРЕНИЕ ПОТОКА (строго вниз, арка концами вниз) — короткая веточка 24 px
+        # ВЕТВЬ 2: СОТВОРЕНИЕ ПОТОКА (строго вниз) — веточка от звезды к полю ввода
         # -------------------------------------------------------------
         if self._flow_create_active:
-            arc_c = QPointF(quest_cx, 168.0)
-            arc_r = 26.0
-            p_apex = QPointF(quest_cx, arc_c.y() - arc_r)       # (264.0, 142.0) — вершина арки!
-
-            # Живая органическая веточка (24 px) строго вниз к апексу арки
-            branch_create_pts = []
-            for i in range(20):
-                t = i / 19.0
-                wave = 1.6 * math.sin(t * math.pi)
-                bx = c_btn_create.x() + wave
-                by = c_btn_create.y() + (p_apex.y() - c_btn_create.y()) * t
-                branch_create_pts.append(QPointF(bx, by))
-            self._draw_volumetric_branch(painter, branch_create_pts, 2.4, 1.6, night)
-
-            # Обратный серп-арка: концы направлены вниз (start=190°, span=160°)
-            self._draw_volumetric_crescent(
-                painter,
-                arc_c,
-                arc_r,
-                190.0,
-                160.0,
-                t_out=3.6,
-                t_in=3.2,
-                glow_color=glow_color,
-                core_color=core_color,
-                night=night,
-                is_active=True,
-                hovered=True,
-            )
-
-            # Две 6-конечные звёздочки на крыльях арки (концы вниз):
-            # Диалог слева (205°), Беседа справа (335°)
-            c_star_dia = QPointF(arc_c.x() + arc_r * math.cos(math.radians(205.0)), arc_c.y() + arc_r * math.sin(math.radians(205.0)))
-            c_star_conv = QPointF(arc_c.x() + arc_r * math.cos(math.radians(335.0)), arc_c.y() + arc_r * math.sin(math.radians(335.0)))
-
-            # Если идёт сотворение — плавная веточка вниз к полю ввода прямо под серпом
-            if self._create_step in ("title", "players") and self._create_flow_kind:
-                active_star = c_star_dia if self._create_flow_kind == FlowKind.DIALOGUE else c_star_conv
-                stem_pts = []
-                for i in range(15):
-                    t = i / 14.0
-                    sx = active_star.x()
-                    sy = active_star.y() + (self.flow_title_input.y() - active_star.y()) * t
-                    stem_pts.append(QPointF(sx, sy))
-                self._draw_volumetric_branch(painter, stem_pts, 2.0, 1.4, night)
-
-                if self._create_step == "players":
-                    btn_bottom_edge = QPointF(self.flow_title_input.x() + 30.0, self.flow_title_input.y() + self.flow_title_input.height())
-                    self._draw_creation_players_list(painter, btn_bottom_edge, glow_color, core_color, night)
-
-            is_s_dia_act = (self._create_flow_kind == FlowKind.DIALOGUE and self._create_step in ("title", "players"))
-            is_s_dia_hov = (self._hovered_flow_btn == "sub_create_dia")
-            self._draw_star_control(painter, c_star_dia, 12.0, "dia", is_s_dia_act, is_s_dia_hov, glow_color, core_color, night)
-
-            is_s_conv_act = (self._create_flow_kind == FlowKind.CONVERSATION and self._create_step in ("title", "players"))
-            is_s_conv_hov = (self._hovered_flow_btn == "sub_create_conv")
-            self._draw_star_control(painter, c_star_conv, 12.0, "conv", is_s_conv_act, is_s_conv_hov, glow_color, core_color, night)
-
-            is_s_dia_act = (self._create_flow_kind == FlowKind.DIALOGUE and self._create_step in ("title", "players"))
-            is_s_dia_hov = (self._hovered_flow_btn == "sub_create_dia")
-            self._draw_star_control(painter, c_star_dia, 12.5, "dia", is_s_dia_act, is_s_dia_hov, glow_color, core_color, night)
-
-            is_s_conv_act = (self._create_flow_kind == FlowKind.CONVERSATION and self._create_step in ("title", "players"))
-            is_s_conv_hov = (self._hovered_flow_btn == "sub_create_conv")
-            self._draw_star_control(painter, c_star_conv, 12.5, "conv", is_s_conv_act, is_s_conv_hov, glow_color, core_color, night)
+            stem_pts = []
+            for i in range(18):
+                t = i / 17.0
+                wave = 1.8 * math.sin(t * math.pi)
+                sx = c_btn_create.x() + wave
+                sy = c_btn_create.y() + (self.flow_title_input.y() - 4.0 - c_btn_create.y()) * t
+                stem_pts.append(QPointF(sx, sy))
+            self._draw_volumetric_branch(painter, stem_pts, 2.4, 1.6, night)
 
         # -------------------------------------------------------------
         # ГЛАВНЫЕ ОРГАНЫ НА СЕРПЕ КВЕСТА:
@@ -2416,53 +2122,24 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         core_color: QColor,
         night: bool,
     ) -> None:
-        """Отрисовка глифа (двойная спираль, диалог или беседа)."""
+        """Отрисовка глифа сакральной двойной спирали."""
         if glyph == "spiral":
             pix = self.get_double_spiral_pixmap(size=int(radius * 1.85))
             if pix and not pix.isNull():
                 d = (radius - 1.0) * 1.85
                 target = QRectF(center.x() - d / 2.0, center.y() - d / 2.0, d, d)
                 painter.drawPixmap(target.toRect(), pix)
-        elif glyph == "dia":
-            painter.save()
-            painter.translate(center.x(), center.y())
-            pen = QPen(core_color if is_active else glow_color, 1.3, Qt.SolidLine, Qt.RoundCap)
-            painter.setPen(pen)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawArc(QRectF(-4.5, -4.5, 6.5, 9.0), int(-70 * 16), int(140 * 16))
-            painter.drawArc(QRectF(-2.0, -4.5, 6.5, 9.0), int(110 * 16), int(140 * 16))
-            painter.setBrush(core_color)
-            painter.drawEllipse(QPointF(0, 0), 1.1, 1.1)
-            painter.restore()
-        elif glyph == "conv":
-            painter.save()
-            painter.translate(center.x(), center.y())
-            p1 = QPointF(0.0, -3.8)
-            p2 = QPointF(-3.5, 2.8)
-            p3 = QPointF(3.5, 2.8)
-            line_pen = QPen(QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 160), 0.8)
-            painter.setPen(line_pen)
-            painter.drawLine(p1, p2)
-            painter.drawLine(p2, p3)
-            painter.drawLine(p3, p1)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(core_color)
-            painter.drawEllipse(p1, 1.5, 1.5)
-            painter.drawEllipse(p2, 1.5, 1.5)
-            painter.drawEllipse(p3, 1.5, 1.5)
-            painter.restore()
 
     def _draw_flow_stream_branches(
         self,
         painter: QPainter,
         start_pt: QPointF,
-        kind: FlowKind,
         glow_color: QColor,
         core_color: QColor,
         night: bool,
     ) -> None:
-        """Отрисовка органической ветви вправо и вниз со списком существующих потоков."""
-        flows = [f for f in self._quest_flows_cache if f.kind == kind]
+        """Отрисовка органической ветви вправо и вниз со списком всех потоков квеста."""
+        flows = self._quest_flows_cache
         count = max(1, len(flows))
         stem_x = 440.0
         y_top = start_pt.y()
@@ -2551,175 +2228,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
             painter.setFont(font)
             painter.setPen(text_color)
             painter.drawText(pill_rect, Qt.AlignCenter, flow.title)
-
-    def _draw_creation_players_list(
-        self,
-        painter: QPainter,
-        start_pt: QPointF,
-        glow_color: QColor,
-        core_color: QColor,
-        night: bool,
-    ) -> None:
-        """Отрисовка списка игроков квеста с аватарками и кнопкой подтверждения для беседы."""
-        y_bend = self.flow_title_input.y() + 48.0
-        corner_bend = QPointF(self.flow_title_input.x() + 30.0, y_bend)
-        players = self._quest_players_cache
-        count = max(1, len(players))
-        y_last_p = y_bend + 30.0 + (count - 1) * 36.0
-        y_bottom = y_last_p + 36.0
-
-        pts_curve: List[QPointF] = []
-        for i in range(13):
-            t = i / 12.0
-            p0 = start_pt
-            p1 = QPointF(corner_bend.x(), (start_pt.y() + corner_bend.y()) * 0.5)
-            p2 = corner_bend
-            x = (1 - t) ** 2 * p0.x() + 2 * (1 - t) * t * p1.x() + t ** 2 * p2.x()
-            y = (1 - t) ** 2 * p0.y() + 2 * (1 - t) * t * p1.y() + t ** 2 * p2.y()
-            pts_curve.append(QPointF(x, y))
-
-        v_steps = max(6, count * 5)
-        for i in range(1, v_steps + 1):
-            t = i / v_steps
-            pts_curve.append(QPointF(corner_bend.x(), corner_bend.y() + (y_last_p - corner_bend.y()) * t))
-
-        # Плавное утоньшение кончика ветви игроков
-        tail_steps = 10
-        for i in range(1, tail_steps + 1):
-            u = i / tail_steps
-            y = y_last_p + 36.0 * u
-            x = corner_bend.x() + 2.0 * math.sin(u * math.pi)
-            pts_curve.append(QPointF(x, y))
-
-        self._draw_volumetric_branch(painter, pts_curve, 2.4, 0.5, night)
-
-        # Если создаётся Беседа — в месте изгиба рисуем окружность с символом ✔
-        if self._create_flow_kind == FlowKind.CONVERSATION:
-            is_conf_hov = self._hovered_create_confirm_btn
-            if is_conf_hov:
-                grad = QRadialGradient(corner_bend, 18.0)
-                grad.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 190))
-                grad.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QBrush(grad))
-                painter.drawEllipse(corner_bend, 18.0, 18.0)
-
-            painter.setPen(QPen(core_color, 1.5 if is_conf_hov else 1.2))
-            painter.setBrush(QColor(34, 197, 94, 60) if is_conf_hov else QColor(24, 32, 54, 230))
-            painter.drawEllipse(corner_bend, 12.0, 12.0)
-
-            font = QFont("Georgia", 11)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.setPen(core_color)
-            painter.drawText(QRectF(corner_bend.x() - 12.0, corner_bend.y() - 12.0, 24.0, 24.0), Qt.AlignCenter, "✔")
-
-        # Отрисовка списка игроков
-        font = QFont("Georgia", 10.5)
-        painter.setFont(font)
-
-        for idx, player in enumerate(players):
-            y_p = y_bend + 30.0 + idx * 36.0
-            p_start = QPointF(corner_bend.x(), y_p)
-            p_end = QPointF(corner_bend.x() + 16.0, y_p)
-
-            is_sel = (player.pubkey in self._selected_participants)
-            is_hov = (self._hovered_player_item == player)
-            active = is_sel or (self._create_flow_kind == FlowKind.DIALOGUE and is_hov)
-
-            # Изогнутая веточка к игроку
-            tw_pts = [
-                p_start,
-                QPointF(corner_bend.x() + 5.0, y_p + 1.2),
-                QPointF(corner_bend.x() + 11.0, y_p - 1.2),
-                p_end,
-            ]
-            self._draw_volumetric_branch(painter, tw_pts, 1.8, 0.8, night)
-
-            # Аватарка игрока (24px)
-            c_avatar = QPointF(corner_bend.x() + 28.0, y_p)
-            r_av = 10.0
-
-            pix = self._get_player_avatar_pixmap(player)
-            if pix and not pix.isNull():
-                clip_path = QPainterPath()
-                clip_path.addEllipse(c_avatar, r_av, r_av)
-                painter.save()
-                painter.setClipPath(clip_path)
-                target_rect = QRectF(c_avatar.x() - r_av, c_avatar.y() - r_av, 2 * r_av, 2 * r_av)
-                painter.drawPixmap(target_rect.toRect(), pix)
-                painter.restore()
-
-            av_pen = QPen(core_color if active else QColor(255, 255, 255, 120), 1.5 if active else 1.0)
-            painter.setPen(av_pen)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawEllipse(c_avatar, r_av, r_av)
-
-            # Имя игрока (туманнее при неактивном состоянии, ярче при выборе)
-            name_rect = QRectF(corner_bend.x() + 44.0, y_p - 11.0, 130.0, 22.0)
-            if active:
-                text_color = QColor(254, 240, 138, 255)
-            else:
-                text_color = QColor(226, 232, 240, 140)
-
-            painter.setPen(text_color)
-            painter.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, player.username)
-            active = is_sel or (self._create_flow_kind == FlowKind.DIALOGUE and is_hov)
-
-            # Изогнутая веточка к игроку
-            p_start = QPointF(corner_bend.x(), y_p)
-            p_end = QPointF(corner_bend.x() + 16.0, y_p)
-            tw_pts = [
-                p_start,
-                QPointF(corner_bend.x() + 5.0, y_p + 1.2),
-                QPointF(corner_bend.x() + 11.0, y_p - 1.2),
-                p_end,
-            ]
-            self._draw_volumetric_branch(painter, tw_pts, 1.8, 0.8, night)
-
-            # Аватарка игрока (24px)
-            c_avatar = QPointF(corner_bend.x() + 28.0, y_p)
-            r_av = 10.0
-
-            pix = self._get_player_avatar_pixmap(player)
-            if pix and not pix.isNull():
-                clip_path = QPainterPath()
-                clip_path.addEllipse(c_avatar, r_av, r_av)
-                painter.save()
-                painter.setClipPath(clip_path)
-                target_rect = QRectF(c_avatar.x() - r_av, c_avatar.y() - r_av, 2 * r_av, 2 * r_av)
-                painter.drawPixmap(target_rect.toRect(), pix)
-                painter.restore()
-
-            av_pen = QPen(core_color if active else QColor(255, 255, 255, 120), 1.5 if active else 1.0)
-            painter.setPen(av_pen)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawEllipse(c_avatar, r_av, r_av)
-
-            # Имя игрока (туманнее при неактивном состоянии, ярче при выборе)
-            name_rect = QRectF(corner_bend.x() + 44.0, y_p - 11.0, 130.0, 22.0)
-            if active:
-                text_color = QColor(254, 240, 138, 255)
-            else:
-                text_color = QColor(226, 232, 240, 140)
-
-            painter.setPen(text_color)
-            painter.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, player.username)
-
-    def _get_player_avatar_pixmap(self, player: Player) -> QPixmap:
-        """Кэширование круглой аватарки игрока для HUD."""
-        if player.pubkey in self._player_avatar_cache:
-            return self._player_avatar_cache[player.pubkey]
-
-        raw_bytes = self.node.get_player_avatar_bytes(player.pubkey)
-        if raw_bytes:
-            pix = make_circular_pixmap(raw_bytes, 48)
-        else:
-            png = generate_default_avatar_png(player.username, size=48)
-            pix = make_circular_pixmap(png, 48)
-
-        self._player_avatar_cache[player.pubkey] = pix
-        return pix
 
     # -------------------------------------------------------------
     # Отрисовка Живого Потока капель (без окон, прямо на полотне мира)

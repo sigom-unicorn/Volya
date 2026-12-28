@@ -28,7 +28,6 @@ from portal_volya.core.models import (
     DagNodeType,
     DropKind,
     FlowDrop,
-    FlowKind,
     FlowSummary,
     Kon,
     Lad,
@@ -572,6 +571,33 @@ class DagStore:
         )
         self.save_player(player)
         return player
+
+    def is_quest_member(self, pubkey: str, quest_id: str) -> bool:
+        """Является ли игрок участником квеста: владелец квеста или держатель роли в нём."""
+        if not quest_id:
+            return False
+        quest = self.get_quest(quest_id)
+        if quest and quest.owner_pubkey == pubkey:
+            return True
+        player = self.get_player(pubkey)
+        if not player:
+            return False
+        return any(r.quest_id == quest_id for r in player.roles)
+
+    def get_quest_member_pubkeys(self, quest_id: str) -> list[str]:
+        """Публичные ключи игроков квеста: владелец и все держатели ролей квеста."""
+        if not quest_id:
+            return []
+        members: list[str] = []
+        quest = self.get_quest(quest_id)
+        if quest and quest.owner_pubkey:
+            members.append(quest.owner_pubkey)
+        for player in self.get_all_players():
+            if player.pubkey in members:
+                continue
+            if any(r.quest_id == quest_id for r in player.roles):
+                members.append(player.pubkey)
+        return members
 
     def add_ai_memory(
         self,

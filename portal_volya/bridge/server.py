@@ -23,7 +23,6 @@ from PySide6.QtCore import QObject, Signal
 
 from portal_volya.core.crypto import (
     derive_conversation_key,
-    derive_dialogue_key,
     encrypt_drop_content,
     hash_canonical,
 )
@@ -37,7 +36,6 @@ from portal_volya.core.models import (
     DagNodeType,
     DropKind,
     FlowDrop,
-    FlowKind,
 )
 from portal_volya.node import VolyaNode
 
@@ -151,9 +149,7 @@ class BridgeServer:
                 raise HTTPException(status_code=404, detail="Поток не найден")
 
             now = datetime.now(timezone.utc).isoformat()
-            flow_kind = flow.kind
             quest_id = flow.quest_id or "quest-volya-root"
-            participants = flow.participants or []
 
             # Определение родительской капли
             parent_id = req.parent_drop_id
@@ -162,27 +158,16 @@ class BridgeServer:
                 if drops:
                     parent_id = drops[-1].id
 
-            # Шифрование
-            if flow_kind == FlowKind.DIALOGUE:
-                peer_pk = self.node.identity.pubkey
-                for r in participants:
-                    if r != self.ladomir_pk:
-                        peer_pk = r
-                        break
-                enc_key = derive_dialogue_key(self.ladomir_kp, peer_pk)
-            else:
-                enc_key = derive_conversation_key(quest_id)
-
+            # Шифрование ключом квеста: поток открыт всем игрокам квеста
+            enc_key = derive_conversation_key(quest_id)
             enc_content = encrypt_drop_content(content, enc_key)
 
             drop_data = {
                 "quest_id": quest_id,
                 "flow_id": flow_id,
-                "flow_kind": flow_kind.value if hasattr(flow_kind, "value") else str(flow_kind),
                 "kind": DropKind.TEXT.value,
                 "author_pubkey": self.ladomir_pk,
                 "author_name": req.author_name,
-                "recipients": participants or [self.node.identity.pubkey],
                 "content": enc_content,
                 "details": {"source": "antigravity_bridge"},
                 "media_hash": None,
@@ -196,11 +181,9 @@ class BridgeServer:
                 id=d_id,
                 quest_id=quest_id,
                 flow_id=flow_id,
-                flow_kind=flow_kind,
                 kind=DropKind.TEXT,
                 author_pubkey=self.ladomir_pk,
                 author_name=req.author_name,
-                recipients=participants or [self.node.identity.pubkey],
                 content=enc_content,
                 details={"source": "antigravity_bridge"},
                 media_hash=None,
@@ -270,29 +253,22 @@ class BridgeServer:
                 message=content,
                 quest_id=quest_id,
                 flow_id=flow_id,
-                flow_kind=flow.kind,
                 interlocutor_pubkey=self.node.identity.pubkey,
-                participant_pubkeys=flow.participants,
+                participant_pubkeys=self.node.dag_store.get_quest_member_pubkeys(quest_id),
                 conversation_history=history,
             )
             reply_text = reply_obj.text
 
-            # Шифрование
-            if flow.kind == FlowKind.DIALOGUE:
-                enc_key = derive_dialogue_key(self.eira_kp, self.node.identity.pubkey)
-            else:
-                enc_key = derive_conversation_key(quest_id)
-
+            # Шифрование ключом квеста: поток открыт всем игрокам квеста
+            enc_key = derive_conversation_key(quest_id)
             enc_content = encrypt_drop_content(reply_text, enc_key)
 
             drop_data = {
                 "quest_id": quest_id,
                 "flow_id": flow_id,
-                "flow_kind": flow.kind.value if hasattr(flow.kind, "value") else str(flow.kind),
                 "kind": DropKind.TEXT.value,
                 "author_pubkey": self.eira_pk,
                 "author_name": "Эйра",
-                "recipients": flow.participants or [self.node.identity.pubkey],
                 "content": enc_content,
                 "details": {"tools_called": reply_obj.tools_called},
                 "media_hash": None,
@@ -306,11 +282,9 @@ class BridgeServer:
                 id=d_id,
                 quest_id=quest_id,
                 flow_id=flow_id,
-                flow_kind=flow.kind,
                 kind=DropKind.TEXT,
                 author_pubkey=self.eira_pk,
                 author_name="Эйра",
-                recipients=flow.participants or [self.node.identity.pubkey],
                 content=enc_content,
                 details={"tools_called": reply_obj.tools_called},
                 media_hash=None,

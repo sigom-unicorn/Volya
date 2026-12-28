@@ -15,11 +15,10 @@ from typing import Any, Dict, Optional
 from portal_volya.core.crypto import (
     KeyPair,
     derive_conversation_key,
-    derive_dialogue_key,
     encrypt_drop_content,
     hash_canonical,
 )
-from portal_volya.core.models import DropKind, FlowDrop, FlowKind
+from portal_volya.core.models import DropKind, FlowDrop
 
 
 class SovereignIdentity:
@@ -100,41 +99,25 @@ def create_flow_drop(
     created_at: str,
     flow_id: str = "",
     quest_id: str = "",
-    flow_kind: FlowKind = FlowKind.DIALOGUE,
     kind: DropKind = DropKind.TEXT,
-    recipients: Optional[list[str]] = None,
     details: Optional[Dict[str, Any]] = None,
     media_hash: Optional[str] = None,
     parent_drop_id: Optional[str] = None,
     encrypt: bool = True,
 ) -> FlowDrop:
-    """Создание и подписание канонической капли сотворчества с шифрованием по Ладу."""
-    recs = recipients or []
+    """Создание и подписание канонической капли потока квеста с шифрованием ключом квеста."""
     stored_content = content
 
     if encrypt:
-        if flow_kind == FlowKind.DIALOGUE:
-            peer_pk = None
-            for r in recs:
-                if r != sender.public_hex:
-                    peer_pk = r
-                    break
-            if not peer_pk:
-                peer_pk = sender.public_hex
-            key = derive_dialogue_key(sender, peer_pk)
-            stored_content = encrypt_drop_content(content, key)
-        else:
-            key = derive_conversation_key(quest_id)
-            stored_content = encrypt_drop_content(content, key)
+        key = derive_conversation_key(quest_id)
+        stored_content = encrypt_drop_content(content, key)
 
     drop_body = {
         "quest_id": quest_id,
         "flow_id": flow_id,
-        "flow_kind": flow_kind.value if hasattr(flow_kind, "value") else str(flow_kind),
         "kind": kind.value if hasattr(kind, "value") else str(kind),
         "author_pubkey": sender.public_hex,
         "author_name": author_name,
-        "recipients": recs,
         "content": stored_content,
         "details": details or {},
         "media_hash": media_hash,
@@ -147,11 +130,9 @@ def create_flow_drop(
         id=drop_id,
         quest_id=quest_id,
         flow_id=flow_id,
-        flow_kind=flow_kind,
         kind=kind,
         author_pubkey=sender.public_hex,
         author_name=author_name,
-        recipients=recs,
         content=stored_content,
         details=details or {},
         media_hash=media_hash,

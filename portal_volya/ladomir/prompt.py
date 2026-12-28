@@ -21,7 +21,7 @@ from portal_volya.ai_core.prompt import (
     build_flow_memory_prompt_section,
 )
 from portal_volya.core.genesis import LADOMIR_SEED, derive_genesis_keypair
-from portal_volya.core.models import FlowKind, Player, Quest
+from portal_volya.core.models import Player, Quest
 
 if TYPE_CHECKING:
     from portal_volya.storage.dag_store import DagStore
@@ -46,7 +46,6 @@ def build_ladomir_system_prompt(
     store: DagStore,
     quest_id: Optional[str] = None,
     flow_id: Optional[str] = None,
-    flow_kind: FlowKind = FlowKind.CONVERSATION,
     interlocutor_pubkey: Optional[str] = None,
     participant_pubkeys: Optional[List[str]] = None,
     flow_summary: Optional[str] = None,

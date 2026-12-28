@@ -559,7 +559,7 @@ def render_flowdrop_html(drop: FlowDrop) -> str:
     parts: list[str] = [
         f'<h1 style="color:#f2d488; font-size:18pt; margin:0 0 4px 0;">{esc(drop.kind.value)}</h1>',
         f'<div style="color:#8ea6bb; font-size:10pt;">Модель FlowDrop &nbsp;•&nbsp; '
-        f'{esc(drop.flow_kind.value)}</div>',
+        f'Поток квеста</div>',
     ]
     meta = [
         ("ID", esc(drop.id)),
@@ -569,7 +569,6 @@ def render_flowdrop_html(drop: FlowDrop) -> str:
         ("Создана", esc(drop.created_at)),
         ("Медиа-хэш", esc(drop.media_hash or "—")),
         ("Родительская капля", esc(drop.parent_drop_id or "—")),
-        ("Получатели", esc(", ".join(drop.recipients) or "—")),
     ]
     rows = []
     for i in range(0, len(meta), 2):
@@ -599,7 +598,7 @@ def render_questflow_html(flow: QuestFlow) -> str:
     parts: list[str] = [
         f'<h1 style="color:#f2d488; font-size:18pt; margin:0 0 4px 0;">{esc(flow.title)}</h1>',
         f'<div style="color:#8ea6bb; font-size:10pt;">Модель QuestFlow &nbsp;•&nbsp; '
-        f'{esc(flow.kind.value)}</div>',
+        f'Поток квеста</div>',
     ]
     meta = [
         ("ID потока", esc(flow.id)),
@@ -607,7 +606,6 @@ def render_questflow_html(flow: QuestFlow) -> str:
         ("Инициатор", wrap_hex(flow.initiator_pubkey)),
         ("Создан", esc(flow.created_at)),
         ("Обновлён", esc(flow.updated_at)),
-        ("Участников", esc(len(flow.participants))),
         ("Капель", esc(len(flow.drops))),
         ("Сводок", esc(len(flow.summaries))),
     ]
@@ -627,11 +625,6 @@ def render_questflow_html(flow: QuestFlow) -> str:
         '<table width="100%" cellspacing="4" cellpadding="8" style="margin-top:8px;">'
         + "".join(rows) + "</table>"
     )
-    if flow.participants:
-        parts.append(section("Участники"))
-        parts.append(
-            "<br>".join(wrap_hex(pk) for pk in flow.participants)
-        )
     if flow.drops:
         parts.append(section(f"Капли — {len(flow.drops)}"))
         for drop in flow.drops[:50]:

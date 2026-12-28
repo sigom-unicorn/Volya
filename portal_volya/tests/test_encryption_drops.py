@@ -2,8 +2,8 @@
 Тестирование криптографической защиты и шифрования капель сока Вольного Древа.
 
 Канонические принципы:
-1. Капли E2EE-диалогов доступны и читаемы только участниками диалога (Ed25519 -> X25519 ECDH + HKDF + ChaCha20Poly1305).
-2. Капли бесед квеста зашифрованы ключом квеста, защищая сокровенное пространство от посторонних вне Воли.
+1. Поток квеста открыт всем игрокам квеста (владелец и держатели ролей квеста); выбирать участников не нужно.
+2. Все капли потока квеста зашифрованы симметричным ключом квеста (HKDF(quest_id) + ChaCha20Poly1305).
 3. В распределенной базе RocksDB и при передаче в DAG ни одна капля не хранится в открытом виде.
 """
 
@@ -23,7 +23,7 @@ from portal_volya.core.crypto import (
     symmetric_decrypt,
     symmetric_encrypt,
 )
-from portal_volya.core.models import DropKind, FlowKind
+from portal_volya.core.models import DropKind
 from portal_volya.node import VolyaNode
 from portal_volya.storage.identity import SovereignIdentity
 
@@ -73,41 +73,49 @@ def test_chacha20_encryption_and_integrity():
         symmetric_decrypt(wrong_key, encrypted)
 
 
-def test_node_dialogue_e2ee_workflow():
+def test_node_quest_flow_encryption_workflow():
     """
-    Полный цикл E2EE-диалога на узлах «Воля»:
+    Полный цикл потока квеста на узлах «Воля»:
     - В RocksDB хранится только шифротекст;
-    - Участники читают расшифрованный текст;
-    - Третья сторона не имеет доступа к каплям.
+    - Игроки квеста (по ролям) читают расшифрованный текст;
+    - Третья сторона вне квеста не имеет доступа к каплям.
     """
     tmp_dir = Path(tempfile.mkdtemp(prefix="test_node_e2ee_"))
     try:
-        # 1. Создаем двух участников (Сигом и Ладомир) и стороннего наблюдателя (Чужак)
+        # 1. Создаем двух участников квеста (Сигом и Ладомир) и стороннего наблюдателя (Чужак)
         kp_sigom = KeyPair.generate()
-        id_sigom = SovereignIdentity(keypair=kp_sigom, username="Сигом")
+        id_sigom = SovereignIdentity(keypair=kp_sigom, username="Сигом Тестовый")
         node_sigom = VolyaNode(node_dir=tmp_dir / "node_sigom", identity=id_sigom)
 
         kp_ladomir = KeyPair.generate()
-        id_ladomir = SovereignIdentity(keypair=kp_ladomir, username="Ладомир")
+        id_ladomir = SovereignIdentity(keypair=kp_ladomir, username="Ладомир Тестовый")
         node_ladomir = VolyaNode(node_dir=tmp_dir / "node_ladomir", identity=id_ladomir)
 
         kp_stranger = KeyPair.generate()
         id_stranger = SovereignIdentity(keypair=kp_stranger, username="Чужак")
         node_stranger = VolyaNode(node_dir=tmp_dir / "node_stranger", identity=id_stranger)
 
-        flow_id = "flow-dialogue-sigom-ladomir"
+        flow_id = "flow-quest-portal-stream"
         quest_id = "quest-portal-volya"
 
-        # 2. Сигом отправляет каплю диалога Ладомиру
+        # Сигом и Ладомир входят в квест «Портал Воли» по ролям
+        node_sigom.register_me(created_at="2026-10-16T12:00:00Z")
+        node_sigom.dag_store.assign_player_role(
+            node_sigom.identity.pubkey, quest_id, "Вольный игрок", assigned_at="2026-10-16T12:00:00Z"
+        )
+        node_ladomir.register_me(created_at="2026-10-16T12:00:00Z")
+        node_ladomir.dag_store.assign_player_role(
+            node_ladomir.identity.pubkey, quest_id, "Вольный игрок", assigned_at="2026-10-16T12:00:00Z"
+        )
+
+        # 2. Сигом отправляет каплю в поток квеста
         msg_text = "Здравствуй, брат Ладомир! Запускаем децентрализованный узел."
         sent_drop = node_sigom.add_drop(
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             kind=DropKind.TEXT,
             content=msg_text,
             created_at="2026-10-16T12:00:00Z",
-            recipients=[node_ladomir.identity.pubkey],
         )
 
         # Вызывающий код получает канонический объект с открытым текстом
@@ -128,20 +136,20 @@ def test_node_dialogue_e2ee_workflow():
         dag_node = node_sigom.dag_store.get_node(sent_drop.id)
         node_ladomir.dag_store.put_node(dag_node)
 
-        # Ладомир читает диалог через get_accessible_drops и видит расшифрованное сообщение
+        # Ладомир — игрок квеста — читает поток через get_accessible_drops
         ladomir_drops = node_ladomir.get_accessible_drops(flow_id)
         assert len(ladomir_drops) == 1
         assert ladomir_drops[0].content == msg_text
 
-        # 6. Имитируем синхронизацию с чужаком: узел попадает в базу Чужака
+        # 6. Имитируем синхронизацию с чужаком: узел попадает в базу Чужака (без роли в квесте)
         node_stranger.dag_store.put_node(dag_node)
 
         # Чужак вызывает get_accessible_drops — доступ по Кону закрыт, список пуст!
         stranger_accessible = node_stranger.get_accessible_drops(flow_id)
         assert len(stranger_accessible) == 0
 
-        # Если чужак попытается взломать сырую каплю из базы своим ключом
-        wrong_key = derive_dialogue_key(node_stranger.identity.keypair, node_sigom.identity.pubkey)
+        # Если чужак попытается взломать сырую каплю из базы ключом другого квеста
+        wrong_key = derive_conversation_key("quest-volya-root")
         with pytest.raises(InvalidTag):
             symmetric_decrypt(wrong_key, raw_drop.content)
 
@@ -154,8 +162,8 @@ def test_node_dialogue_e2ee_workflow():
 
 def test_node_conversation_realm_protection():
     """
-    Проверка защищенной беседы квеста:
-    - Все капли беседы в базе зашифрованы ключом пространства квеста;
+    Проверка защищенного потока квеста:
+    - Все капли потока в базе зашифрованы ключом пространства квеста;
     - Все игроки квеста на узлах Воли прозрачно расшифровывают сообщения;
     - Внешний дамп базы не содержит открытого текста.
     """
@@ -176,11 +184,19 @@ def test_node_conversation_realm_protection():
         flow_id = "flow-portal-volya-general"
         quest_id = "quest-portal-volya"
 
+        # Оба игрока входят в квест по ролям
+        for n in (node1, node2):
+            n.register_me(created_at="2026-10-16T12:30:00Z")
+            n.dag_store.assign_player_role(
+                n.identity.pubkey, quest_id, "Вольный игрок", assigned_at="2026-10-16T12:30:00Z"
+            )
+
+        node1.create_quest_flow(quest_id, "Общий поток квеста")
+
         thought = "Созидаем уклад мастерской: чистота помыслов, взаимная поддержка."
         node1.add_drop(
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=FlowKind.CONVERSATION,
             kind=DropKind.TEXT,
             content=thought,
             created_at="2026-10-16T12:30:00Z",

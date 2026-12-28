@@ -17,7 +17,6 @@ from portal_volya.core.crypto import (
     KeyPair,
     decrypt_drop_content,
     derive_conversation_key,
-    derive_dialogue_key,
     encrypt_drop_content,
     hash_canonical,
 )
@@ -35,7 +34,6 @@ from portal_volya.core.models import (
     DagNodeType,
     DropKind,
     FlowDrop,
-    FlowKind,
     Kon,
     Lad,
     Player,
@@ -287,7 +285,6 @@ class VolyaNode:
             self.add_drop(
                 quest_id="quest-posvyashchenie",
                 flow_id="flow-quest-posvyashchenie",
-                flow_kind=FlowKind.CONVERSATION,
                 kind=DropKind.TEXT,
                 content=f"Неофит {dev_id.username} вошел во Врата Посвящения с пустой Чашей (0 капель совести).",
                 details={"action": "ENTER_INITIATION", "role": "Неофит"},
@@ -423,7 +420,6 @@ class VolyaNode:
             self.add_drop(
                 quest_id="quest-posvyashchenie",
                 flow_id="flow-quest-posvyashchenie",
-                flow_kind=FlowKind.CONVERSATION,
                 kind=DropKind.TEXT,
                 content=(
                     f"Посвящение успешно завершено! Игрок {player.username} обрел "
@@ -541,52 +537,29 @@ class VolyaNode:
         self,
         quest_id: str,
         flow_id: str,
-        flow_kind: FlowKind,
         kind: DropKind,
         content: str,
         created_at: str,
-        recipients: Optional[list[str]] = None,
         details: Optional[Dict[str, Any]] = None,
         media_hash: Optional[str] = None,
         parent_drop_id: Optional[str] = None,
     ) -> FlowDrop:
         """
-        Вливание новой капли сока в Поток сотворчества:
+        Вливание новой капли сока в Поток сотворчества квеста:
         Слово, Аудио, Видео, Документ, Ресурс, Инструмент или Артефакт (Плод Души).
 
-        Каждая капля надёжно шифруется (ChaCha20Poly1305) перед записью в RocksDB:
-        - Диалог: сквозное E2EE шифрование между собеседниками (X25519 ECDH + HKDF).
-        - Беседа: шифрование симметричным ключом квеста, защищающим от чужаков вне Воли.
+        Каждая капля надёжно шифруется (ChaCha20Poly1305) симметричным ключом квеста
+        перед записью в RocksDB и Merkle DAG: доступ получают все игроки квеста.
         """
-        recs = recipients or []
-
-        # Выбираем ключ шифрования в зависимости от формы потока (Диалог или Беседа)
-        if flow_kind == FlowKind.DIALOGUE:
-            # Ищем собеседника среди получателей
-            peer_pk = None
-            for r in recs:
-                if r != self.identity.pubkey:
-                    peer_pk = r
-                    break
-            if not peer_pk:
-                # Если собеседник не указан или автор пишет сам себе (личные заметки)
-                peer_pk = self.identity.pubkey
-
-            enc_key = derive_dialogue_key(self.identity.keypair, peer_pk)
-        else:
-            # Беседа в квесте
-            enc_key = derive_conversation_key(quest_id)
-
+        enc_key = derive_conversation_key(quest_id)
         encrypted_content = encrypt_drop_content(content, enc_key)
 
         drop_data = {
             "quest_id": quest_id,
             "flow_id": flow_id,
-            "flow_kind": flow_kind.value if hasattr(flow_kind, "value") else str(flow_kind),
             "kind": kind.value if hasattr(kind, "value") else str(kind),
             "author_pubkey": self.identity.pubkey,
             "author_name": self.identity.username,
-            "recipients": recs,
             "content": encrypted_content,
             "details": details or {},
             "media_hash": media_hash,
@@ -601,11 +574,9 @@ class VolyaNode:
             id=drop_id,
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=flow_kind,
             kind=kind,
             author_pubkey=self.identity.pubkey,
             author_name=self.identity.username,
-            recipients=recs,
             content=encrypted_content,
             details=details or {},
             media_hash=media_hash,
@@ -631,11 +602,9 @@ class VolyaNode:
             id=drop_id,
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=flow_kind,
             kind=kind,
             author_pubkey=self.identity.pubkey,
             author_name=self.identity.username,
-            recipients=recs,
             content=content,
             details=details or {},
             media_hash=media_hash,
@@ -646,52 +615,28 @@ class VolyaNode:
 
     def get_accessible_drops(self, flow_id: str) -> list[FlowDrop]:
         """
-        Получение капель потока с проверкой доступа по Кону и дешифрованием:
-        - Для Диалога: доступны только участникам диалога (автор или получатель).
-          Капли расшифровываются сеансовым E2EE ключом участников.
-        - Для Беседы: доступны всем игрокам квеста, в котором запущена беседа.
-          Капли расшифровываются ключом пространства данного квеста.
+        Получение капель потока квеста с проверкой доступа по Кону и дешифрованием:
+        - Поток открыт всем игрокам квеста (роль в квесте или владение квестом);
+          автор всегда видит собственную каплю.
+        - Капли расшифровываются симметричным ключом пространства квеста.
         """
         drops = self.dag_store.get_flow_drops(flow_id)
         accessible: list[FlowDrop] = []
         my_pk = self.identity.pubkey
 
         for drop in drops:
-            if drop.flow_kind == FlowKind.DIALOGUE:
-                # Доступ имеют только автор и получатели диалога
-                if my_pk != drop.author_pubkey and my_pk not in drop.recipients:
-                    continue
+            is_author = (my_pk == drop.author_pubkey)
+            if not is_author and not self.dag_store.is_quest_member(my_pk, drop.quest_id):
+                continue
 
-                # Определяем собеседника для вычисления парного общего секрета
-                peer_pk = None
-                if my_pk == drop.author_pubkey:
-                    for r in drop.recipients:
-                        if r != my_pk:
-                            peer_pk = r
-                            break
-                    if not peer_pk:
-                        peer_pk = my_pk
-                else:
-                    peer_pk = drop.author_pubkey
-
-                try:
-                    dec_key = derive_dialogue_key(self.identity.keypair, peer_pk)
-                    plain_text = decrypt_drop_content(drop.content, dec_key)
-                    drop_plain = drop.model_copy(update={"content": plain_text})
-                    accessible.append(drop_plain)
-                except Exception:
-                    drop_masked = drop.model_copy(update={"content": "[Капля зашифрована]"})
-                    accessible.append(drop_masked)
-            else:
-                # Беседа квеста: расшифрование ключом квеста
-                try:
-                    dec_key = derive_conversation_key(drop.quest_id)
-                    plain_text = decrypt_drop_content(drop.content, dec_key)
-                    drop_plain = drop.model_copy(update={"content": plain_text})
-                    accessible.append(drop_plain)
-                except Exception:
-                    drop_masked = drop.model_copy(update={"content": "[Капля зашифрована]"})
-                    accessible.append(drop_masked)
+            try:
+                dec_key = derive_conversation_key(drop.quest_id)
+                plain_text = decrypt_drop_content(drop.content, dec_key)
+                drop_plain = drop.model_copy(update={"content": plain_text})
+                accessible.append(drop_plain)
+            except Exception:
+                drop_masked = drop.model_copy(update={"content": "[Капля зашифрована]"})
+                accessible.append(drop_masked)
 
         return accessible
 
@@ -699,24 +644,15 @@ class VolyaNode:
     # Потоки квестов (QuestFlow) и кванты сотворчества (FlowDrop)
     # -----------------------------------------------------------------
 
-    def create_quest_flow(
-        self,
-        quest_id: str,
-        kind: FlowKind,
-        title: str,
-        participants: Optional[list[str]] = None,
-    ) -> QuestFlow:
-        """Создание нового потока квеста (Диалог или Беседа)."""
+    def create_quest_flow(self, quest_id: str, title: str) -> QuestFlow:
+        """Создание нового потока квеста — доступ к нему получают все игроки квеста."""
         now = datetime.now(timezone.utc).isoformat()
         flow_id = f"flow-{uuid.uuid4().hex[:12]}"
-        parts = list(set([self.identity.pubkey] + (participants or [])))
         flow = QuestFlow(
             id=flow_id,
             quest_id=quest_id,
-            kind=kind,
-            title=title.strip() or ("Новый диалог" if kind == FlowKind.DIALOGUE else "Новая беседа"),
+            title=title.strip() or "Новый поток",
             initiator_pubkey=self.identity.pubkey,
-            participants=parts,
             created_at=now,
             updated_at=now,
         )
@@ -776,16 +712,33 @@ class VolyaNode:
         created_at: Optional[str] = None,
     ) -> tuple[FlowDrop, FlowDrop]:
         """
-        Живое взаимодействие вольного игрока с Эйрой в диалоге:
-        1. Вливает каплю вопроса игрока в поток сока Древа (с E2EE-шифрованием).
-        2. Извлекает доступную историю беседы для сохранения контекста мысли.
+        Живое обращение вольного игрока к Эйре в потоке квеста:
+        1. Вливает каплю вопроса игрока в поток сока Древа (шифрование ключом квеста).
+        2. Извлекает доступную историю потока для сохранения контекста мысли.
         3. Запускает мыслительное ядро Эйры (нативный Google GenAI + EiraTools).
-        4. Вливает ответную каплю Эйры в поток (подписанную ключом Эйры и зашифрованную E2EE).
+        4. Вливает ответную каплю Эйры в поток (подписанную ключом Эйры,
+           зашифрованную ключом квеста — доступна всем игрокам квеста).
         5. Возвращает пару капель с чистым текстом: (капля_игрока, капля_эйры).
         """
         target_quest_id = quest_id or "quest-portal-volya"
-        target_flow_id = flow_id or f"flow-dialogue-eira-{self.identity.pubkey[:12]}"
         now_user = created_at or datetime.now(timezone.utc).isoformat()
+
+        if flow_id:
+            target_flow_id = flow_id
+        else:
+            target_flow_id = f"flow-eira-{self.identity.pubkey[:12]}"
+            if self.dag_store.get_quest_flow(target_flow_id) is None:
+                now_flow = datetime.now(timezone.utc).isoformat()
+                self.dag_store.put_quest_flow(
+                    QuestFlow(
+                        id=target_flow_id,
+                        quest_id=target_quest_id,
+                        title="Поток с Эйрой",
+                        initiator_pubkey=self.identity.pubkey,
+                        created_at=now_flow,
+                        updated_at=now_flow,
+                    )
+                )
 
         eira_kp = derive_genesis_keypair(EIRA_SEED)
         eira_pk = eira_kp.public_hex
@@ -794,11 +747,9 @@ class VolyaNode:
         user_drop = self.add_drop(
             quest_id=target_quest_id,
             flow_id=target_flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             kind=DropKind.TEXT,
             content=content,
             created_at=now_user,
-            recipients=[eira_pk],
             parent_drop_id=parent_drop_id,
         )
 
@@ -822,25 +773,23 @@ class VolyaNode:
             message=content,
             quest_id=target_quest_id,
             flow_id=target_flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             interlocutor_pubkey=self.identity.pubkey,
+            participant_pubkeys=self.dag_store.get_quest_member_pubkeys(target_quest_id),
             flow_summary=latest_summary.summary if latest_summary else None,
             conversation_history=history,
         )
 
-        # 4. Сохраняем зашифрованную каплю ответа Эйры
+        # 5. Сохраняем зашифрованную каплю ответа Эйры ключом квеста
         now_reply = datetime.now(timezone.utc).isoformat()
-        enc_key = derive_dialogue_key(eira_kp, self.identity.pubkey)
+        enc_key = derive_conversation_key(target_quest_id)
         encrypted_reply = encrypt_drop_content(reply.text, enc_key)
 
         drop_data = {
             "quest_id": target_quest_id,
             "flow_id": target_flow_id,
-            "flow_kind": FlowKind.DIALOGUE.value,
             "kind": DropKind.TEXT.value,
             "author_pubkey": eira_pk,
             "author_name": "Эйра",
-            "recipients": [self.identity.pubkey],
             "content": encrypted_reply,
             "details": {"tools_called": reply.tools_called},
             "media_hash": None,
@@ -854,11 +803,9 @@ class VolyaNode:
             id=reply_drop_id,
             quest_id=target_quest_id,
             flow_id=target_flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             kind=DropKind.TEXT,
             author_pubkey=eira_pk,
             author_name="Эйра",
-            recipients=[self.identity.pubkey],
             content=encrypted_reply,
             details={"tools_called": reply.tools_called},
             media_hash=None,
@@ -882,11 +829,9 @@ class VolyaNode:
             id=reply_drop_id,
             quest_id=target_quest_id,
             flow_id=target_flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             kind=DropKind.TEXT,
             author_pubkey=eira_pk,
             author_name="Эйра",
-            recipients=[self.identity.pubkey],
             content=reply.text,
             details={"tools_called": reply.tools_called},
             media_hash=None,
@@ -902,7 +847,9 @@ class VolyaNode:
         return self.eira.generate_reply(
             message=question,
             quest_id=quest_id,
-            flow_kind=FlowKind.DIALOGUE,
             interlocutor_pubkey=self.identity.pubkey,
+            participant_pubkeys=(
+                self.dag_store.get_quest_member_pubkeys(quest_id or "quest-portal-volya")
+            ),
         )
 

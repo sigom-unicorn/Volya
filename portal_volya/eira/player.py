@@ -20,7 +20,6 @@ from portal_volya.ai_core.llm import (
     LLMResult,
 )
 from portal_volya.ai_core.player import BaseAIPlayer
-from portal_volya.core.models import FlowKind
 from portal_volya.eira.prompt import build_eira_system_prompt
 from portal_volya.eira.tools import EiraTools
 
@@ -96,7 +95,6 @@ class EiraPlayer(BaseAIPlayer):
         message: str,
         quest_id: Optional[str] = None,
         flow_id: Optional[str] = None,
-        flow_kind: FlowKind = FlowKind.DIALOGUE,
         interlocutor_pubkey: Optional[str] = None,
         participant_pubkeys: Optional[List[str]] = None,
         flow_summary: Optional[str] = None,
@@ -104,7 +102,7 @@ class EiraPlayer(BaseAIPlayer):
         on_status: Optional[Callable[[str], None]] = None,
     ) -> EiraReply:
         """
-        Генерация ответа Эйры на послание вольного игрока.
+        Генерация ответа Эйры на послание вольного игрока в потоке квеста.
         Использует нативный Function Calling без LangGraph.
         """
         if not self.api_key:
@@ -118,7 +116,6 @@ class EiraPlayer(BaseAIPlayer):
             store=self.store,
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=flow_kind,
             interlocutor_pubkey=interlocutor_pubkey,
             participant_pubkeys=participant_pubkeys,
             flow_summary=flow_summary,

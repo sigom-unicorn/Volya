@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field
 from portal_volya.ai_core.drop_log import format_interrupted_reply
 from portal_volya.ai_core.llm import is_timeout_error
 from portal_volya.ai_core.player import BaseAIPlayer
-from portal_volya.core.models import FlowKind
 from portal_volya.ladomir.prompt import build_ladomir_system_prompt
 from portal_volya.ladomir.tools import LadomirTools
 
@@ -82,7 +81,6 @@ class LadomirPlayer(BaseAIPlayer):
         message: str,
         quest_id: Optional[str] = None,
         flow_id: Optional[str] = None,
-        flow_kind: FlowKind = FlowKind.CONVERSATION,
         interlocutor_pubkey: Optional[str] = None,
         participant_pubkeys: Optional[List[str]] = None,
         flow_summary: Optional[str] = None,
@@ -90,7 +88,7 @@ class LadomirPlayer(BaseAIPlayer):
         on_status: Optional[Callable[[str], None]] = None,
     ) -> LadomirReply:
         """
-        Генерация ответа Ладомира на зов соратника с поддержкой вызова инструментов Зодчего.
+        Генерация ответа Ладомира на зов соратника в потоке квеста с поддержкой вызова инструментов Зодчего.
         """
         if not self.api_key:
             return LadomirReply(text=self._missing_key_text(), tools_called=[])
@@ -103,7 +101,6 @@ class LadomirPlayer(BaseAIPlayer):
             store=self.store,
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=flow_kind,
             interlocutor_pubkey=interlocutor_pubkey,
             participant_pubkeys=participant_pubkeys,
             flow_summary=flow_summary,

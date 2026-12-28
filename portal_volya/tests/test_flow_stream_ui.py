@@ -4,15 +4,29 @@
 
 import gc
 import tempfile
+from unittest.mock import patch
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from portal_volya.core.models import FlowKind, QuestFlow
+from portal_volya.core.models import DropKind, QuestFlow
 from portal_volya.node import VolyaNode
+from portal_volya.triad.engine import AddressingKind
 from portal_volya.ui_desktop.flow_stream_view import LivingFlowStreamMixin
 from portal_volya.ui_desktop.quest_tree import QuestTreeHUD
+
+
+def _join_root_quest(node: VolyaNode, stamp: str = "2026-11-11T12:00:00Z") -> None:
+    """Регистрация локального игрока и вход в корневой квест «Воля» по роли."""
+    node.register_me(created_at=stamp)
+    node.dag_store.assign_player_role(
+        node.identity.pubkey,
+        "quest-volya-root",
+        "Вольный игрок",
+        assigned_at=stamp,
+    )
 
 
 def test_quest_tree_dual_arc_flow_menu(qapp):
@@ -32,7 +46,7 @@ def test_quest_tree_dual_arc_flow_menu(qapp):
         hud.mouseMoveEvent(move_ev1)
         assert hud._flow_menu_mode == "both"
 
-        # 2. Клик по правой круглой кнопке (Просмотр потоков) -> раскрывается обратный серп просмотра
+        # 2. Клик по правой круглой кнопке (Просмотр потоков) -> раскрывается ветвь списка потоков
         pt_view_btn = QPointF(310.0, 72.0)
         hud._handle_flow_mouse_move(pt_view_btn)
         click_view_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_view_btn, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
@@ -40,77 +54,90 @@ def test_quest_tree_dual_arc_flow_menu(qapp):
         assert hud._flow_view_active is True
         assert hud._flow_menu_mode == "select"
 
-        # 3. Клик по кружку Диалог на обратном серпе просмотра -> раскрывается ветвь диалогов
-        pt_sub_dia = QPointF(340.0, 55.0)
-        hud._handle_flow_mouse_move(pt_sub_dia)
-        click_sub_dia_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_sub_dia, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        hud.mousePressEvent(click_sub_dia_ev)
-        assert hud._sel_flow_kind == FlowKind.DIALOGUE
+        # 3. Повторный клик по кнопке просмотра -> ветвь просмотра закрывается
+        hud._handle_flow_mouse_move(pt_view_btn)
+        hud.mousePressEvent(click_view_ev)
+        assert hud._flow_view_active is False
+        assert hud._flow_menu_mode == "both"
 
-        # 4. Повторный клик по кружку Диалог -> отмена выбора (ветвь скрывается)
-        hud.mousePressEvent(click_sub_dia_ev)
-        assert hud._sel_flow_kind is None
-
-        # 5. Клик по кружку Беседа на обратном серпе просмотра -> раскрывается ветвь бесед
-        pt_sub_conv = QPointF(340.0, 89.0)
-        hud._handle_flow_mouse_move(pt_sub_conv)
-        click_sub_conv_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_sub_conv, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        hud.mousePressEvent(click_sub_conv_ev)
-        assert hud._sel_flow_kind == FlowKind.CONVERSATION
-
-        # 6. Клик по нижней 6-конечной звезде (Сотворение потока) -> раскрывается обратный серп сотворения
+        # 4. Клик по нижней 6-конечной звезде -> сразу раскрывается ветвь создания с полем ввода названия
         pt_create_btn = QPointF(264.0, 118.0)
         hud._handle_flow_mouse_move(pt_create_btn)
         click_create_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_create_btn, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         hud.mousePressEvent(click_create_ev)
         assert hud._flow_create_active is True
         assert hud._flow_menu_mode == "create"
-
-        # 7. Клик по 6-конечной звезде Диалог на обратном серпе сотворения -> открывается поле ввода
-        pt_star_dia = QPointF(240.4, 157.0)
-        hud._handle_flow_mouse_move(pt_star_dia)
-        click_star_dia_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_star_dia, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        hud.mousePressEvent(click_star_dia_ev)
-        assert hud._create_step == "title"
-        assert hud._create_flow_kind == FlowKind.DIALOGUE
-        assert hud.flow_title_input.isVisible()
-
-        # 8. Проверка отмены сотворения: повторный клик по звезде Диалог отменяет сотворение!
-        hud.mousePressEvent(click_star_dia_ev)
-        assert hud._create_step == "idle"
-        assert hud.flow_title_input.isVisible() is False
-
-        # Заново начинаем сотворение диалога
-        hud.mousePressEvent(click_star_dia_ev)
         assert hud._create_step == "title"
         assert hud.flow_title_input.isVisible() is True
 
-        # 9. Ввод названия и клик по '>' перехода к игрокам
+        # 5. Проверка отмены сотворения: повторный клик по звезде закрывает ветвь
+        hud._handle_flow_mouse_move(pt_create_btn)
+        hud.mousePressEvent(click_create_ev)
+        assert hud._flow_create_active is False
+        assert hud._create_step == "idle"
+        assert hud.flow_title_input.isVisible() is False
+        assert hud._flow_menu_mode == "both"
+
+        # Заново начинаем сотворение потока
+        hud._handle_flow_mouse_move(pt_create_btn)
+        hud.mousePressEvent(click_create_ev)
+        assert hud._flow_create_active is True
+        assert hud._create_step == "title"
+        assert hud.flow_title_input.isVisible() is True
+
+        # 6. Ввод названия и нажатие Enter -> поток квеста создаётся (без выбора участников)
         selected_flows = []
         hud.flow_selected.connect(lambda fid: selected_flows.append(fid))
 
-        hud.flow_title_input.setText("Диалог с Эйрой о гармонии")
-        pt_next = QPointF(hud.flow_title_input.x() + hud.flow_title_input.width() - 14.0, hud.flow_title_input.y() + 14.0)
-        hud._handle_flow_mouse_move(pt_next)
-        click_next_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_next, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        hud.mousePressEvent(click_next_ev)
-        assert hud._create_step == "players"
-        assert len(hud._quest_players_cache) >= 1
-        assert hud._quest_players_cache[0].username == "Эйра"
-
-        # 10. Клик по первому игроку (Эйре) -> завершает создание диалога!
-        y_eira = hud.flow_title_input.y() + 48.0 + 30.0
-        pt_eira = QPointF(hud.flow_title_input.x() + 80.0, y_eira)
-        hud._handle_flow_mouse_move(pt_eira)
-        click_eira_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_eira, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        hud.mousePressEvent(click_eira_ev)
+        hud.flow_title_input.setText("Поток о совести и ладе")
+        QTest.keyClick(hud.flow_title_input, Qt.Key_Return)
 
         assert len(selected_flows) == 1
         created_flow_id = selected_flows[0]
         created_flow = node.dag_store.get_quest_flow(created_flow_id)
         assert created_flow is not None
-        assert created_flow.title == "Диалог с Эйрой о гармонии"
-        assert created_flow.kind == FlowKind.DIALOGUE
+        assert created_flow.title == "Поток о совести и ладе"
+        assert created_flow.quest_id == "quest-volya-root"
+        assert hud._create_step == "idle"
+        assert hud.flow_title_input.isVisible() is False
+
+        # 6б. Создание второго потока кликом по диску '>'
+        hud._handle_flow_mouse_move(pt_quest)
+        assert hud._flow_menu_mode == "both"
+        hud._handle_flow_mouse_move(pt_create_btn)
+        hud.mousePressEvent(click_create_ev)
+        assert hud._flow_create_active is True
+        assert hud.flow_title_input.isVisible() is True
+        hud.flow_title_input.setText("Поток о ладе")
+        pt_next = QPointF(hud.flow_title_input.x() + hud.flow_title_input.width() - 14.0, hud.flow_title_input.y() + 14.0)
+        hud._handle_flow_mouse_move(pt_next)
+        click_next_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_next, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        hud.mousePressEvent(click_next_ev)
+        assert len(selected_flows) == 2
+        second_flow = node.dag_store.get_quest_flow(selected_flows[1])
+        assert second_flow is not None
+        assert second_flow.title == "Поток о ладе"
+        assert hud._create_step == "idle"
+        assert hud.flow_title_input.isVisible() is False
+
+        # 8. Ветвь просмотра показывает список всех потоков квеста; клик по потоку открывает его
+        hud._handle_flow_mouse_move(pt_quest)
+        assert hud._flow_menu_mode == "both"
+        hud._handle_flow_mouse_move(pt_view_btn)
+        hud.mousePressEvent(click_view_ev)
+        assert hud._flow_view_active is True
+        assert any(f.id == created_flow_id for f in hud._quest_flows_cache)
+
+        first_flow = hud._quest_flows_cache[0]
+        pt_flow_item = QPointF(500.0, 112.0)
+        hud._handle_flow_mouse_move(pt_flow_item)
+        assert hud._hovered_flow_item is not None
+        assert hud._hovered_flow_item.id == first_flow.id
+        click_flow_ev = QMouseEvent(QMouseEvent.Type.MouseButtonPress, pt_flow_item, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        hud.mousePressEvent(click_flow_ev)
+        assert len(selected_flows) == 3
+        assert selected_flows[2] == first_flow.id
+        assert hud._flow_menu_mode == "none"
 
         hud.deleteLater()
         node.close()
@@ -126,12 +153,10 @@ def test_async_flow_drop_with_pending_status(qapp):
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
-        lad_pk = node.triad.ladomir_pk
+        _join_root_quest(node)
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.DIALOGUE,
             title="Зодчество с Ладомиром",
-            participants=[lad_pk],
         )
 
         hud = QuestTreeHUD(node)
@@ -184,18 +209,20 @@ def test_tall_drop_remains_visible_when_top_scrolls_above(qapp):
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        _join_root_quest(node)
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Беседа с длинной каплей",
         )
 
         # Создаём очень длинную каплю (выше доступной высоты русла при 700px)
         long_text = "\n".join([f"Строка живой мысли номер {i}: гармония, совесть, лад и сотворчество." for i in range(1, 35)])
-        drop, _ = node.post_flow_drop(
+        drop = node.add_drop(
             quest_id="quest-volya-root",
             flow_id=flow.id,
+            kind=DropKind.TEXT,
             content=long_text,
+            created_at="2026-11-11T12:05:00Z",
         )
 
         hud = QuestTreeHUD(node)
@@ -226,9 +253,9 @@ def test_living_flow_stream_on_canvas(qapp):
     """Тест работы живого потока капель прямо на полотне мира (без окон)."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        _join_root_quest(node)
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Живая беседа на полотне",
         )
 
@@ -261,8 +288,10 @@ def test_living_flow_stream_on_canvas(qapp):
         assert hud.flow_drop_input.isVisible()
 
         # Вводим текст капли и нажимаем подтверждение (Enter или кнопку ✔)
+        # (отклик ИИ в этом тесте не проверяем — фокус на живом потоке полотна)
         hud.flow_drop_input.setText("Живое слово без единого окна!")
-        hud._submit_new_flow_drop()
+        with patch.object(node.triad, "resolve_target", return_value=AddressingKind.NONE):
+            hud._submit_new_flow_drop()
 
         # Проверяем, что капля сохранена в DAG
         drops = node.get_accessible_drops(flow.id)
@@ -302,12 +331,10 @@ def test_flow_drop_ai_log_link_opens_transparent_window(qapp):
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
-        lad_pk = node.triad.ladomir_pk
+        _join_root_quest(node)
         flow = node.create_quest_flow(
             quest_id="quest-volya-root",
-            kind=FlowKind.CONVERSATION,
             title="Зодчество с журналом",
-            participants=[lad_pk],
         )
         lad_reply = LadomirReply(
             text="Проверил структуру папки, Сиг.",

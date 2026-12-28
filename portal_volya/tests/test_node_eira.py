@@ -10,7 +10,7 @@ import pytest
 
 from portal_volya.core.crypto import KeyPair
 from portal_volya.core.genesis import EIRA_SEED, derive_genesis_keypair
-from portal_volya.core.models import DropKind, FlowKind, FlowSummary
+from portal_volya.core.models import DropKind, FlowSummary
 from portal_volya.eira import EiraReply
 from portal_volya.node import VolyaNode
 from portal_volya.storage.identity import SovereignIdentity
@@ -43,6 +43,13 @@ def test_ask_eira_integration_and_ephemeral(temp_volya_node):
     - быстрое эфемерное обращение без фиксации в DAG.
     """
     node = temp_volya_node
+    node.register_me(created_at="2026-10-16T11:55:00Z")
+    node.dag_store.assign_player_role(
+        node.identity.pubkey,
+        "quest-volya-root",
+        "Вольный игрок",
+        assigned_at="2026-10-16T11:55:00Z",
+    )
     eira_kp = derive_genesis_keypair(EIRA_SEED)
     eira_pk = eira_kp.public_hex
 
@@ -62,19 +69,16 @@ def test_ask_eira_integration_and_ephemeral(temp_volya_node):
         call_kwargs = mock_gen.call_args.kwargs
         assert call_kwargs["message"] == "Эйра, расскажи о понятии Лад."
         assert call_kwargs["quest_id"] == "quest-volya-root"
-        assert call_kwargs["flow_kind"] == FlowKind.DIALOGUE
         assert call_kwargs["interlocutor_pubkey"] == node.identity.pubkey
 
         # Капля игрока
         assert user_drop.author_pubkey == node.identity.pubkey
         assert user_drop.content == "Эйра, расскажи о понятии Лад."
-        assert user_drop.recipients == [eira_pk]
 
         # Капля Эйры
         assert eira_drop.author_pubkey == eira_pk
         assert eira_drop.author_name == "Эйра"
         assert eira_drop.content == mock_reply.text
-        assert eira_drop.recipients == [node.identity.pubkey]
         assert eira_drop.details == {"tools_called": ["get_kon_concept"]}
         assert eira_drop.parent_drop_id == user_drop.id
 
@@ -145,7 +149,6 @@ def test_flow_summary_store_and_auto_summarization(temp_volya_node):
         node.add_drop(
             quest_id=quest_id,
             flow_id=auto_flow_id,
-            flow_kind=FlowKind.DIALOGUE,
             kind=DropKind.TEXT,
             content=f"Мысль номер {i}",
             created_at=f"2026-10-17T18:{i:02d}:00Z",

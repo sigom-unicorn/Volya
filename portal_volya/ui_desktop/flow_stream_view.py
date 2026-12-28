@@ -25,7 +25,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from portal_volya.core.models import DropKind, FlowDrop, FlowKind
+from portal_volya.core.models import DropKind, FlowDrop
 from portal_volya.node import VolyaNode
 from portal_volya.triad.engine import AddressingKind
 from portal_volya.ui_desktop.ai_log_window import AiDropLogWindow
@@ -221,13 +221,11 @@ class LivingFlowStreamMixin:
             author_pk = self.node.triad.eira_pk
             init_status = "Эйра: настраиваюсь на поток"
 
-        flow_kind = self._active_flow.kind if self._active_flow else FlowKind.CONVERSATION
         self._pending_dot_phase = 0
         self._pending_flow_drop = FlowDrop(
             id="pending-ai-status",
             quest_id=quest_id,
             flow_id=flow_id,
-            flow_kind=flow_kind,
             kind=DropKind.TEXT,
             author_pubkey=author_pk,
             author_name=author_name,
