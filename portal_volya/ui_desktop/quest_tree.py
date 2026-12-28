@@ -48,10 +48,9 @@ from PySide6.QtGui import (
     QRadialGradient,
     QLinearGradient,
 )
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QWidget
 
 from portal_volya.core.models import (
-    DropKind,
     FlowDrop,
     Quest,
     QuestFlow,
@@ -300,67 +299,12 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         self.flow_next_btn.clicked.connect(self._confirm_create_flow)
 
         # ---------------------------------------------------------
-        # Состояние живого Потока капель на полотне мира (без окон)
+        # Состояние открытого Потока капель (отдельное прозрачное окно FlowWindow)
         # ---------------------------------------------------------
         self._active_flow_id: Optional[str] = None
         self._active_flow: Optional[QuestFlow] = None
         self._active_flow_drops: list[FlowDrop] = []
-        self._flow_spiral_center = QPointF(540.0, 72.0)
-        self._flow_spiral_radius = 20.0
-        self._flow_spiral_hovered: bool = False
-        self._flow_drop_btn_hovered: bool = False
-        self._flow_scroll_y: float = 0.0
-        self._flow_input_active: bool = False
-        self._flow_drop_width: float = 524.0
-        self._flow_worker: Optional[FlowDropWorker] = None
-        self._pending_flow_drop: Optional[FlowDrop] = None
-        self._pending_dot_phase: int = 0
-        self._pending_anim_timer = QTimer(self)
-        self._pending_anim_timer.timeout.connect(self._tick_pending_drop_anim)
-
-        # Поле ввода новой капли на левой ветви (рядом с кнопкой-каплей на всю ширину потока)
-        self.flow_drop_input = QLineEdit(self)
-        self.flow_drop_input.setPlaceholderText("Капля мысли в поток...")
-        self.flow_drop_input.setFixedHeight(28)
-        self.flow_drop_input.setFixedWidth(524)
-        self.flow_drop_input.setStyleSheet("""
-            QLineEdit {
-                background: rgba(14, 20, 36, 0.94);
-                border: 1.5px solid rgba(254, 240, 138, 0.60);
-                border-radius: 14px;
-                padding: 2px 30px 2px 12px;
-                color: #FEF08A;
-                font-family: 'Georgia', serif;
-                font-size: 12px;
-            }
-            QLineEdit:focus {
-                border: 1.5px solid rgba(254, 240, 138, 0.95);
-                background: rgba(14, 20, 36, 0.98);
-            }
-        """)
-        self.flow_drop_input.setVisible(False)
-        self.flow_drop_input.returnPressed.connect(self._submit_new_flow_drop)
-
-        # Кнопка подтверждения '✔' внутри поля ввода капли
-        self.flow_drop_submit_btn = QPushButton("✔", self.flow_drop_input)
-        self.flow_drop_submit_btn.setFixedSize(20, 20)
-        self.flow_drop_submit_btn.setCursor(Qt.PointingHandCursor)
-        self.flow_drop_submit_btn.setStyleSheet("""
-            QPushButton {
-                background: rgba(234, 179, 8, 0.25);
-                border: 1px solid rgba(254, 240, 138, 0.70);
-                border-radius: 10px;
-                color: #FEF08A;
-                font-weight: bold;
-                font-size: 11px;
-            }
-            QPushButton:hover {
-                background: rgba(234, 179, 8, 0.50);
-                border: 1px solid rgba(254, 240, 138, 0.95);
-            }
-        """)
-        self.flow_drop_submit_btn.move(500, 4)
-        self.flow_drop_submit_btn.clicked.connect(self._submit_new_flow_drop)
+        self._flow_window = None
 
         # Таймер плавного закрытия меню потоков при уходе мыши
         self._flow_close_timer = QTimer(self)
@@ -376,17 +320,6 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         self._auto_close_timer = QTimer(self)
         self._auto_close_timer.setSingleShot(True)
         self._auto_close_timer.timeout.connect(self._on_auto_close_timeout)
-
-        # Интерактивное копирование текста капель
-        self._flow_drop_hitboxes: list[tuple[QRectF, FlowDrop]] = []
-        self._flow_drop_log_hitboxes: list[tuple[QRectF, FlowDrop]] = []
-        self._hovered_flow_drop_id: Optional[str] = None
-        self._hovered_flow_log_drop_id: Optional[str] = None
-        self._ai_log_window = None
-        self._copied_drop_id: Optional[str] = None
-        self._copied_drop_badge_timer = QTimer(self)
-        self._copied_drop_badge_timer.setSingleShot(True)
-        self._copied_drop_badge_timer.timeout.connect(self._clear_copied_drop_badge)
 
         # Живое световое воплощение Эйры (Дева-Хранительница Портала)
         self.eira_spirit = EiraLuminousSpirit(init_pos=QPointF(920.0, 180.0))
@@ -874,48 +807,8 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         ):
             self.update()
 
-        # Интерактив открытого живого потока капель
-        if self._active_flow_id:
-            old_spiral_hov = self._flow_spiral_hovered
-            old_drop_hov = self._flow_drop_btn_hovered
-            old_hov_drop = self._hovered_flow_drop_id
-            old_hov_log = self._hovered_flow_log_drop_id
-
-            self._flow_spiral_hovered = self._is_near_flow_spiral(pt)
-            self._flow_drop_btn_hovered = self._is_near_flow_drop_btn(pt)
-
-            self._hovered_flow_log_drop_id = None
-            for rect, drop in self._flow_drop_log_hitboxes:
-                if rect.contains(pt):
-                    self._hovered_flow_log_drop_id = drop.id
-                    break
-
-            self._hovered_flow_drop_id = None
-            if not self._hovered_flow_log_drop_id:
-                for rect, drop in self._flow_drop_hitboxes:
-                    if rect.contains(pt):
-                        self._hovered_flow_drop_id = drop.id
-                        break
-
-            if (
-                self._flow_spiral_hovered
-                or self._flow_drop_btn_hovered
-                or self._hovered_flow_drop_id
-                or self._hovered_flow_log_drop_id
-            ):
-                self.setCursor(Qt.PointingHandCursor)
-                self._auto_close_timer.stop()
-
-            if (
-                old_spiral_hov != self._flow_spiral_hovered
-                or old_drop_hov != self._flow_drop_btn_hovered
-                or old_hov_drop != self._hovered_flow_drop_id
-                or old_hov_log != self._hovered_flow_log_drop_id
-            ):
-                self.update()
-
         # Если событие не в интерактивной зоне — пропускаем родителю
-        in_flow_zone = (self.has_selected_quest and (self._flow_menu_mode != "none" or self._active_flow_id is not None))
+        in_flow_zone = self.has_selected_quest and self._flow_menu_mode != "none"
         if not (self._arc_hovered or self._spiral_hovered or self._hovered_bead or self._tree_open or in_flow_zone):
             event.ignore()
         else:
@@ -935,27 +828,7 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
             event.accept()
             return
 
-        # 0. Клик по элементам открытого живого потока капель
-        if self._active_flow_id:
-            if self._is_near_flow_spiral(pt):
-                self.close_active_flow()
-                event.accept()
-                return
-            if self._is_near_flow_drop_btn(pt):
-                self._toggle_flow_input()
-                event.accept()
-                return
-            for rect, drop in self._flow_drop_log_hitboxes:
-                if rect.contains(pt):
-                    self._open_ai_drop_log(drop)
-                    event.accept()
-                    return
-            # Клик по капле мысли копирует её текст в буфер обмена
-            for rect, drop in self._flow_drop_hitboxes:
-                if rect.contains(pt):
-                    self._copy_flow_drop_text(drop)
-                    event.accept()
-                    return
+        # 0. В открытом окне Потока HUD не перехватывает клики по полотну
 
         # 1. Клик по бусинке квеста в развёрнутом дереве:
         # Сначала исчезает дерево, а затем бусинка перелетает к спирали!
@@ -993,57 +866,14 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         event.ignore()
 
     def contextMenuEvent(self, event) -> None:
-        """Контекстное меню (ПКМ) для копирования текста капель потока."""
-        if self._active_flow_id:
-            pt = event.pos()
-            for rect, drop in self._flow_drop_hitboxes:
-                if rect.contains(pt):
-                    menu = QMenu(self)
-                    menu.setStyleSheet("""
-                        QMenu {
-                            background-color: #0e1424;
-                            color: #fef08a;
-                            border: 1px solid rgba(254, 240, 138, 0.4);
-                            border-radius: 8px;
-                            padding: 4px;
-                            font-family: 'Georgia', serif;
-                        }
-                        QMenu::item {
-                            padding: 6px 20px;
-                            border-radius: 4px;
-                        }
-                        QMenu::item:selected {
-                            background-color: rgba(254, 240, 138, 0.15);
-                            color: #ffffff;
-                        }
-                    """)
-                    act_copy = menu.addAction("Скопировать текст мысли")
-                    chosen = menu.exec(event.globalPos())
-                    if chosen == act_copy:
-                        self._copy_flow_drop_text(drop)
-                    event.accept()
-                    return
+        """Контекстное меню HUD (капли Потока обрабатываются в окне FlowWindow)."""
         super().contextMenuEvent(event)
 
     def wheelEvent(self, event) -> None:
-        if self._active_flow_id:
-            delta = event.angleDelta().y() * 0.45
-            min_scroll, max_scroll = self._get_flow_scroll_bounds()
-            self._flow_scroll_y = max(min_scroll, min(max_scroll, self._flow_scroll_y + delta))
-            if self._flow_input_active:
-                self._position_flow_input()
-            self.update()
-            event.accept()
-        else:
-            super().wheelEvent(event)
+        super().wheelEvent(event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self._active_flow_id:
-            min_scroll, max_scroll = self._get_flow_scroll_bounds()
-            self._flow_scroll_y = max(min_scroll, min(max_scroll, self._flow_scroll_y))
-            if self._flow_input_active:
-                self._position_flow_input()
 
     # -------------------------------------------------------------
     # Отрисовка: Дуга, Нить, Двойная Спираль, Стебель, Ветви, Бусины
@@ -1107,9 +937,7 @@ class QuestTreeHUD(LivingFlowStreamMixin, QWidget):
         if self.has_selected_quest and not self._tree_open and not self._gliding_node and not self._active_flow_id:
             self._draw_flow_selection_and_creation(painter, glow_color, core_color)
 
-        # 10. Живой Поток капель прямо на полотне мира (без окон)
-        if self._active_flow_id and self._active_flow and not self._tree_open and not self._gliding_node:
-            self._draw_living_flow_stream(painter, glow_color, core_color, night)
+        # 10. Живой Поток капель отображается в отдельном прозрачном окне FlowWindow
 
         # 11. Живое световое воплощение Эйры (Дева-Хранительница со световым дыханием)
         if hasattr(self, "eira_spirit") and self.eira_spirit and not self._tree_open:

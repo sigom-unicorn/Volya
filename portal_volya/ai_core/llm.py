@@ -142,8 +142,6 @@ class LLMResult:
     text: str
     tools_called: List[str] = field(default_factory=list)
     raw_response: Any = None
-    vision_attempted: bool = False
-    vision_succeeded: bool = True
     timed_out: bool = False
     error: Optional[str] = None
     tool_events: List[Dict[str, Any]] = field(default_factory=list)
@@ -360,6 +358,21 @@ def _content_to_text(content: Any) -> str:
     return ""
 
 
+def _guess_image_mime(data: bytes) -> str:
+    """Определение MIME-типа изображения по сигнатуре байтов."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:2] == b"BM":
+        return "image/bmp"
+    return "image/png"
+
+
 class BaseLLMProvider:
     """Общий интерфейс провайдера мыслительного ядра."""
 
@@ -377,8 +390,7 @@ class BaseLLMProvider:
         temperature: float = 0.7,
         conversation_history: Optional[List[dict]] = None,
         on_status: Optional[Callable[[str], None]] = None,
-        vision_prompt: Optional[str] = None,
-        get_image: Optional[Callable[[], Optional[bytes]]] = None,
+        user_images: Optional[List[bytes]] = None,
         followup_prompt: Optional[str] = None,
     ) -> LLMResult:
         raise NotImplementedError
@@ -426,8 +438,7 @@ class GeminiProvider(BaseLLMProvider):
         temperature: float = 0.7,
         conversation_history: Optional[List[dict]] = None,
         on_status: Optional[Callable[[str], None]] = None,
-        vision_prompt: Optional[str] = None,
-        get_image: Optional[Callable[[], Optional[bytes]]] = None,
+        user_images: Optional[List[bytes]] = None,
         followup_prompt: Optional[str] = None,
     ) -> LLMResult:
         history: List[types.Content] = []
@@ -454,7 +465,15 @@ class GeminiProvider(BaseLLMProvider):
             config=config,
             history=history,
         )
-        response = chat.send_message(user_message)
+        if user_images:
+            user_parts: List[Any] = [types.Part.from_text(text=user_message)]
+            for image in user_images:
+                user_parts.append(
+                    types.Part.from_bytes(data=image, mime_type=_guess_image_mime(image))
+                )
+            response = chat.send_message(user_parts)
+        else:
+            response = chat.send_message(user_message)
 
         tools_used: List[str] = []
         for msg in chat.get_history():
@@ -467,28 +486,10 @@ class GeminiProvider(BaseLLMProvider):
             followup = chat.send_message(followup_prompt)
             reply_text = self._extract_gemini_text(followup)
 
-        vision_attempted = False
-        vision_succeeded = True
-        image_bytes = get_image() if get_image else None
-        if image_bytes and vision_prompt:
-            vision_attempted = True
-            try:
-                img_part = types.Part.from_bytes(data=image_bytes, mime_type="image/png")
-                vision_resp = chat.send_message([vision_prompt, img_part])
-                vision_text = self._extract_gemini_text(vision_resp)
-                if vision_text:
-                    reply_text = vision_text
-                else:
-                    vision_succeeded = False
-            except Exception:
-                vision_succeeded = False
-
         return LLMResult(
             text=reply_text,
             tools_called=tools_used,
             raw_response=response,
-            vision_attempted=vision_attempted,
-            vision_succeeded=vision_succeeded,
         )
 
     def generate_text(self, prompt: str, temperature: float = 0.3) -> str:
@@ -498,17 +499,6 @@ class GeminiProvider(BaseLLMProvider):
             config=types.GenerateContentConfig(temperature=temperature),
         )
         return (self._extract_gemini_text(res) or "").strip()
-
-    def generate_vision_only(self, prompt: str, image_bytes: bytes) -> str:
-        try:
-            img_part = types.Part.from_bytes(data=image_bytes, mime_type="image/png")
-            res = self.client.models.generate_content(
-                model=self.config.model,
-                contents=[img_part, prompt],
-            )
-            return (self._extract_gemini_text(res) or "").strip()
-        except Exception:
-            return ""
 
 
 class OpenAICompatProvider(BaseLLMProvider):
@@ -542,6 +532,7 @@ class OpenAICompatProvider(BaseLLMProvider):
         system_instruction: str,
         conversation_history: Optional[List[dict]],
         user_message: str,
+        user_images: Optional[List[bytes]] = None,
     ) -> List[Dict[str, Any]]:
         messages: List[Dict[str, Any]] = [{"role": "system", "content": system_instruction}]
         if conversation_history:
@@ -560,7 +551,17 @@ class OpenAICompatProvider(BaseLLMProvider):
                     "role": out_role,
                     "content": content_text,
                 })
-        messages.append({"role": "user", "content": user_message})
+        if user_images:
+            user_content: Any = [{"type": "text", "text": user_message}]
+            for image in user_images:
+                data_url = "data:" + _guess_image_mime(image) + ";base64," + base64.b64encode(image).decode("ascii")
+                user_content.append({
+                    "type": "image_url",
+                    "image_url": {"url": data_url},
+                })
+            messages.append({"role": "user", "content": user_content})
+        else:
+            messages.append({"role": "user", "content": user_message})
         return messages
 
     def _create_completion(
@@ -759,13 +760,14 @@ class OpenAICompatProvider(BaseLLMProvider):
         temperature: float = 0.7,
         conversation_history: Optional[List[dict]] = None,
         on_status: Optional[Callable[[str], None]] = None,
-        vision_prompt: Optional[str] = None,
-        get_image: Optional[Callable[[], Optional[bytes]]] = None,
+        user_images: Optional[List[bytes]] = None,
         followup_prompt: Optional[str] = None,
     ) -> LLMResult:
         started_at = _now_iso()
         started_perf = time.perf_counter()
-        messages = self._build_messages(system_instruction, conversation_history, user_message)
+        messages = self._build_messages(
+            system_instruction, conversation_history, user_message, user_images
+        )
         tool_schemas = [callable_to_openai_tool(fn) for fn in tools] if tools else []
         tools_called: List[str] = []
         tool_events: List[Dict[str, Any]] = []
@@ -947,69 +949,6 @@ class OpenAICompatProvider(BaseLLMProvider):
                 raw_response = response
                 final_text = self._clean_model_text(self._extract_choice_text(response))
 
-        vision_attempted = False
-        vision_succeeded = True
-        image_bytes = get_image() if get_image else None
-        if image_bytes and vision_prompt:
-            vision_attempted = True
-            try:
-                vision_messages = list(messages)
-                if final_text:
-                    vision_messages.append({"role": "assistant", "content": final_text})
-                data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
-                vision_messages.append({
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": vision_prompt},
-                        {"type": "image_url", "image_url": {"url": data_url}},
-                    ],
-                })
-                call_timestamp = _now_iso()
-                call_started = time.perf_counter()
-                try:
-                    vision_response = self._create_completion(vision_messages, None, temperature)
-                except Exception as vision_exc:
-                    call_duration = time.perf_counter() - call_started
-                    llm_calls.append(self._make_call_record(
-                        stage="vision",
-                        round_num=rounds,
-                        timestamp=call_timestamp,
-                        duration=call_duration,
-                        status="timeout" if is_timeout_error(vision_exc) else "error",
-                        error=str(vision_exc) or type(vision_exc).__name__,
-                    ))
-                    vision_succeeded = False
-                else:
-                    call_duration = time.perf_counter() - call_started
-                    llm_calls.append(self._make_call_record(
-                        stage="vision",
-                        round_num=rounds,
-                        timestamp=call_timestamp,
-                        duration=call_duration,
-                        response=vision_response,
-                    ))
-                    vision_text = self._clean_model_text(self._extract_choice_text(vision_response))
-                    if vision_text:
-                        final_text = vision_text
-                        raw_response = vision_response
-                    else:
-                        vision_succeeded = False
-            except Exception as vision_exc:
-                llm_calls.append(self._make_call_record(
-                    stage="vision",
-                    round_num=rounds,
-                    timestamp=_now_iso(),
-                    duration=0.0,
-                    status="timeout" if is_timeout_error(vision_exc) else "error",
-                    error=str(vision_exc) or type(vision_exc).__name__,
-                ))
-                vision_succeeded = False
-            if not vision_succeeded and not final_text:
-                final_text = (
-                    f"Снимок экрана Портала получен ({len(image_bytes)} байт), "
-                    "но модель не смогла его проанализировать."
-                )
-
         if error_message and not final_text:
             final_text = format_interrupted_reply(
                 player_name,
@@ -1030,8 +969,6 @@ class OpenAICompatProvider(BaseLLMProvider):
             text=final_text,
             tools_called=tools_called,
             raw_response=raw_response,
-            vision_attempted=vision_attempted,
-            vision_succeeded=vision_succeeded,
             timed_out=timed_out,
             error=error_message,
             tool_events=tool_events,

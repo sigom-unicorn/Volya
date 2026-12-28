@@ -36,7 +36,6 @@ TOOL_STATUS_LABELS: Dict[str, str] = {
     "list_tree_branches": "осматриваю ветви Древа",
     "list_all_concepts": "читаю понятия Кона",
     "find_quests_by_need": "ищу квесты по потребности",
-    "capture_portal_view": "смотрю на полотно Портала",
 }
 
 

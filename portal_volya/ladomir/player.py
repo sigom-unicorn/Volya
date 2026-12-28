@@ -86,6 +86,7 @@ class LadomirPlayer(BaseAIPlayer):
         flow_summary: Optional[str] = None,
         conversation_history: Optional[List[dict]] = None,
         on_status: Optional[Callable[[str], None]] = None,
+        images: Optional[List[bytes]] = None,
     ) -> LadomirReply:
         """
         Генерация ответа Ладомира на зов соратника в потоке квеста с поддержкой вызова инструментов Зодчего.
@@ -136,7 +137,10 @@ class LadomirPlayer(BaseAIPlayer):
             "и не вернул подтверждение успеха.\n"
             "- Если edit_file вернул ошибку («целевой фрагмент target не найден» и т.п.) — НЕ выдумывай успех! "
             "Прочитай нужные строки через read_file и повтори правку с точным текстом, либо честно сообщи Сигу об ошибке.\n"
-            "- Пиши текстовый ответ Сигу ТОЛЬКО ПОСЛЕ получения реального результата от инструментов."
+            "- Пиши текстовый ответ Сигу ТОЛЬКО ПОСЛЕ получения реального результата от инструментов.\n\n"
+            "ВЛОЖЕНИЯ КАПЕЛЬ:\n"
+            "- Если к капле вольного игрока приложены изображения, они передаются тебе напрямую "
+            "в зрительном контуре. Рассматривай их и опирайся на то, что реально видишь."
         )
         full_system_prompt = system_prompt + tools_guide
         started_at = datetime.now(timezone.utc).isoformat()
@@ -154,6 +158,7 @@ class LadomirPlayer(BaseAIPlayer):
                 temperature=0.5,
                 conversation_history=conversation_history,
                 on_status=on_status,
+                user_images=images,
                 followup_prompt="Действие завершено. Сформулируй ясный и ёмкий ответ для Сига о выполненном действии и следующих шагах по Ладу.",
             )
         except Exception as e:

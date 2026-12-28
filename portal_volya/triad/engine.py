@@ -215,6 +215,8 @@ class TriadEngine:
         content: str,
         kind: DropKind = DropKind.TEXT,
         parent_drop_id: Optional[str] = None,
+        details: Optional[dict] = None,
+        media_hash: Optional[str] = None,
     ) -> FlowDrop:
         """Создание и сохранение капли вольного игрока в RocksDB (мгновенная фиксация)."""
         now = datetime.now(timezone.utc).isoformat()
@@ -226,6 +228,8 @@ class TriadEngine:
             content=content,
             created_at=now,
             parent_drop_id=parent_drop_id,
+            details=details,
+            media_hash=media_hash,
         )
 
     def resolve_target(self, flow_id: str, content: str) -> AddressingKind:
@@ -340,6 +344,20 @@ class TriadEngine:
         first_reply = response_drops[0] if response_drops else None
         return PostDropResult(user_drop, first_reply, all_responses=response_drops)
 
+    def _extract_attachment_images(self, quest_id: str, parent_drop: FlowDrop) -> list[bytes]:
+        """Расшифровка изображений-вложений капли для передачи в зрительный контур ИИ-игрока."""
+        images: list[bytes] = []
+        for att in (parent_drop.details or {}).get("attachments") or []:
+            if not isinstance(att, dict) or att.get("kind") != "image":
+                continue
+            blob_hash = att.get("blob_hash")
+            if not blob_hash:
+                continue
+            data = self.node.get_flow_attachment_bytes(quest_id, blob_hash)
+            if data:
+                images.append(data)
+        return images
+
     def _generate_eira_drop(
         self,
         quest_id: str,
@@ -358,6 +376,8 @@ class TriadEngine:
         # Скользящее окно истории (единый уклад для Эйры и Ладомира)
         history = build_flow_history(all_drops, ai_pubkeys={self.eira_pk, self.ladomir_pk})
 
+        images = self._extract_attachment_images(quest_id, parent_drop)
+
         reply_kwargs = {
             "message": prompt,
             "quest_id": quest_id,
@@ -367,18 +387,23 @@ class TriadEngine:
             "flow_summary": latest_summary.summary if latest_summary else None,
             "conversation_history": history,
         }
+        if images:
+            reply_kwargs["images"] = images
         if on_status is not None:
             reply_kwargs["on_status"] = on_status
         reply_obj = self.node.eira.generate_reply(**reply_kwargs)
         reply_text = reply_obj.text
         tools_called = reply_obj.tools_called
-
         if not reply_text:
-            return None
+            reply_text = format_empty_final_reply(
+                "Эйра",
+                tool_events=list(getattr(reply_obj, "tool_events", []) or []),
+            )
 
         # Шифрование капли симметричным ключом квеста (поток открыт всем игрокам квеста)
         enc_key = derive_conversation_key(quest_id)
         encrypted_reply = encrypt_drop_content(reply_text, enc_key)
+        drop_details = {"tools_called": tools_called, "ai_drop_log": True}
 
         drop_data = {
             "quest_id": quest_id,
@@ -387,7 +412,7 @@ class TriadEngine:
             "author_pubkey": self.eira_pk,
             "author_name": "Эйра",
             "content": encrypted_reply,
-            "details": {"tools_called": tools_called},
+            "details": drop_details,
             "media_hash": None,
             "parent_drop_id": parent_drop.id,
             "created_at": now_reply,
@@ -403,7 +428,7 @@ class TriadEngine:
             author_pubkey=self.eira_pk,
             author_name="Эйра",
             content=encrypted_reply,
-            details={"tools_called": tools_called},
+            details=drop_details,
             media_hash=None,
             parent_drop_id=parent_drop.id,
             created_at=now_reply,
@@ -420,6 +445,30 @@ class TriadEngine:
             signature=sig,
         )
         self.node.dag_store.put_node(dag_node)
+
+        try:
+            log_text = build_ai_drop_log(
+                drop_id=d_id,
+                author_name="Эйра",
+                provider=str(getattr(reply_obj, "provider", "") or ""),
+                model=str(getattr(reply_obj, "model", "") or ""),
+                quest_id=quest_id,
+                flow_id=flow_id,
+                parent_drop_id=parent_drop.id,
+                user_message=prompt,
+                reply_text=reply_text,
+                tools_called=list(tools_called or []),
+                tool_events=list(getattr(reply_obj, "tool_events", []) or []),
+                llm_calls=list(getattr(reply_obj, "llm_calls", []) or []),
+                started_at=str(getattr(reply_obj, "started_at", "") or now_reply),
+                finished_at=str(getattr(reply_obj, "finished_at", "") or now_reply),
+                duration_sec=float(getattr(reply_obj, "duration_sec", 0.0) or 0.0),
+                timed_out=bool(getattr(reply_obj, "timed_out", False)),
+                error=getattr(reply_obj, "error", None),
+            )
+            write_ai_drop_log(self.node.node_dir, d_id, log_text)
+        except OSError:
+            pass
 
         # Возвращаем локальную расшифрованную версию
         return encrypted_drop.model_copy(update={"content": reply_text})
@@ -442,6 +491,8 @@ class TriadEngine:
         # Скользящее окно истории (единый уклад для Эйры и Ладомира)
         history = build_flow_history(all_drops, ai_pubkeys={self.eira_pk, self.ladomir_pk})
 
+        images = self._extract_attachment_images(quest_id, parent_drop)
+
         reply_kwargs = {
             "message": prompt,
             "quest_id": quest_id,
@@ -451,6 +502,8 @@ class TriadEngine:
             "flow_summary": latest_summary.summary if latest_summary else None,
             "conversation_history": history,
         }
+        if images:
+            reply_kwargs["images"] = images
         if on_status is not None:
             reply_kwargs["on_status"] = on_status
         reply_obj = self.node.ladomir.generate_reply(**reply_kwargs)

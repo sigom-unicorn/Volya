@@ -5,20 +5,18 @@
 - OpenAI-совместимый API (SandBase + DeepSeek V4.1 Flash) по умолчанию при наличии SANDBASE_API_KEY;
 - Google Gemini через нативный google-genai SDK при наличии GOOGLE_API_KEY.
 Поддерживается нативный Function Calling без посторонних фреймворков и надстроек (без LangGraph).
+Изображения, приложенные игроком к капле, передаются Эйре напрямую в мультимодальном сообщении.
 """
 
 from __future__ import annotations
 
-import os
+import time
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from pydantic import BaseModel, Field
 
-from portal_volya.ai_core.llm import (
-    DEFAULT_GEMINI_MODEL,
-    AIConfig,
-    GeminiProvider,
-    LLMResult,
-)
+from portal_volya.ai_core.drop_log import format_interrupted_reply
+from portal_volya.ai_core.llm import is_timeout_error
 from portal_volya.ai_core.player import BaseAIPlayer
 from portal_volya.eira.prompt import build_eira_system_prompt
 from portal_volya.eira.tools import EiraTools
@@ -27,18 +25,20 @@ if TYPE_CHECKING:
     from portal_volya.storage.dag_store import DagStore
 
 
-VISION_PROMPT = (
-    "Вот сделанный тобой снимок экрана Портала Воли. "
-    "Внимательно рассмотри изображение своими глазами и ответь соратнику, "
-    "опираясь на то, что ты реально видишь на экране."
-)
-
-
 class EiraReply(BaseModel):
     """Результат сотворчества с Эйрой."""
     text: str
     tools_called: list[str] = Field(default_factory=list)
     raw_response: Optional[Any] = None
+    llm_calls: list[dict] = Field(default_factory=list)
+    tool_events: list[dict] = Field(default_factory=list)
+    timed_out: bool = False
+    error: Optional[str] = None
+    provider: str = ""
+    model: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    duration_sec: float = 0.0
 
 
 class EiraPlayer(BaseAIPlayer):
@@ -60,7 +60,6 @@ class EiraPlayer(BaseAIPlayer):
             model=model,
             embedding_model=embedding_model,
         )
-        self._vision_fallback_provider: Optional[GeminiProvider] = None
 
         # Подключаем суверенные инструменты с функцией вычисления эмбеддингов
         self.tools = EiraTools(store=store, embedder=self.embed_text)
@@ -76,20 +75,6 @@ class EiraPlayer(BaseAIPlayer):
             "ключ API SandBase в переменной среды SANDBASE_API_KEY (или AI_API_KEY)."
         )
 
-    def _gemini_vision_fallback(self, image_bytes: bytes) -> str:
-        if not self._google_api_key:
-            return ""
-        if self._vision_fallback_provider is None:
-            config = AIConfig(
-                provider="gemini",
-                api_key=self._google_api_key,
-                model=(os.environ.get("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL,
-                embedding_api_key=self._google_api_key,
-                embedding_model=self.embedding_model,
-            )
-            self._vision_fallback_provider = GeminiProvider(config)
-        return self._vision_fallback_provider.generate_vision_only(VISION_PROMPT, image_bytes)
-
     def generate_reply(
         self,
         message: str,
@@ -100,10 +85,12 @@ class EiraPlayer(BaseAIPlayer):
         flow_summary: Optional[str] = None,
         conversation_history: Optional[List[dict]] = None,
         on_status: Optional[Callable[[str], None]] = None,
+        images: Optional[List[bytes]] = None,
     ) -> EiraReply:
         """
         Генерация ответа Эйры на послание вольного игрока в потоке квеста.
         Использует нативный Function Calling без LangGraph.
+        Изображения-вложения капли передаются в зрительный контур напрямую.
         """
         if not self.api_key:
             return EiraReply(text=self._missing_key_text(), tools_called=[])
@@ -123,13 +110,8 @@ class EiraPlayer(BaseAIPlayer):
             incoming_message=message,
         )
 
-        captured_image: dict[str, Optional[bytes]] = {"data": None}
-
-        def _get_screenshot() -> Optional[bytes]:
-            data = getattr(self.tools, "_last_screenshot_bytes", None)
-            if data:
-                captured_image["data"] = data
-            return data
+        started_at = datetime.now(timezone.utc).isoformat()
+        started_perf = time.perf_counter()
 
         try:
             if on_status:
@@ -143,30 +125,41 @@ class EiraPlayer(BaseAIPlayer):
                 temperature=0.7,
                 conversation_history=conversation_history,
                 on_status=on_status,
-                vision_prompt=VISION_PROMPT,
-                get_image=_get_screenshot,
+                user_images=images,
                 followup_prompt="Действие завершено. Сформулируй ясный и душевный ответ соратнику по результатам обращения.",
             )
         except Exception as e:
+            duration_sec = time.perf_counter() - started_perf
+            timed_out = is_timeout_error(e)
             return EiraReply(
-                text=f"Сбой связи с мыслительным ядром Эйры: {e}",
+                text=format_interrupted_reply(
+                    "Эйра",
+                    timed_out=timed_out,
+                    error=str(e),
+                    tool_events=[],
+                    timeout_sec=self.config.request_timeout,
+                ),
                 tools_called=[],
+                timed_out=timed_out,
+                error=str(e),
+                provider=self.provider_name,
+                model=self.model,
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                duration_sec=duration_sec,
             )
-        finally:
-            if hasattr(self.tools, "_last_screenshot_bytes"):
-                self.tools._last_screenshot_bytes = None
-
-        if result.vision_attempted and not result.vision_succeeded and captured_image["data"]:
-            fallback_text = self._gemini_vision_fallback(captured_image["data"])
-            if fallback_text:
-                result = LLMResult(
-                    text=fallback_text,
-                    tools_called=result.tools_called,
-                    raw_response=result.raw_response,
-                )
 
         return EiraReply(
             text=result.text,
             tools_called=result.tools_called,
             raw_response=result.raw_response,
+            llm_calls=result.llm_calls,
+            tool_events=result.tool_events,
+            timed_out=result.timed_out,
+            error=result.error,
+            provider=self.provider_name,
+            model=self.model,
+            started_at=result.started_at or started_at,
+            finished_at=result.finished_at or datetime.now(timezone.utc).isoformat(),
+            duration_sec=result.duration_sec or (time.perf_counter() - started_perf),
         )

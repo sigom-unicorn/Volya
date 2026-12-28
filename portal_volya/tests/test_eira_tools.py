@@ -274,7 +274,6 @@ def test_tools_passport_docstrings():
         EiraTools.write_ai_subconscious,
         EiraTools.list_tree_branches,
         EiraTools.list_all_concepts,
-        EiraTools.capture_portal_view,
     ]
 
     for tool_fn in tools_to_check:
@@ -282,29 +281,6 @@ def test_tools_passport_docstrings():
         assert len(doc) > 50, f"Docstring у {tool_fn.__name__} слишком короткий!"
         for section in passport_required_sections:
             assert section in doc, f"В инструменте {tool_fn.__name__} отсутствует раздел паспорта: '{section}'!"
-
-
-def test_capture_portal_view(temp_store_with_genesis):
-    """Проверка инструмента зрительного восприятия Эйры capture_portal_view."""
-    store, _, _, _ = temp_store_with_genesis
-    tools = EiraTools(store=store)
-
-    # 1. При отсутствии провайдера и в headless-окружении возвращается статус
-    res_no_prov = tools.capture_portal_view("проверка")
-    assert isinstance(res_no_prov, str)
-
-    # 2. Устанавливаем провайдер скриншота
-    test_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-    tools.set_screenshot_provider(lambda: test_bytes)
-
-    res_with_prov = tools.capture_portal_view("взгляд на Древо")
-    assert "Снимок экрана Портала Воли успешно получен" in res_with_prov
-    assert "взгляд на Древо" in res_with_prov
-    assert tools._last_screenshot_bytes == test_bytes
-
-    # 3. Проверка диспетчеризации
-    res_dispatch = tools.execute_tool("capture_portal_view", {"reason": "через dispatch"})
-    assert "через dispatch" in res_dispatch
 
 
 

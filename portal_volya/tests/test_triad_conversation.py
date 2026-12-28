@@ -367,6 +367,86 @@ def test_ladomir_drop_saves_ai_execution_log():
         gc.collect()
 
 
+def test_eira_drop_saves_ai_execution_log():
+    """Журнал действий Эйры сохраняется в ai_drop_log/<id капли>.log и связан с каплей."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        node.register_me(created_at="2026-12-28T20:40:00Z")
+        node.dag_store.assign_player_role(
+            node.identity.pubkey,
+            "quest-volya-root",
+            "Вольный игрок",
+            assigned_at="2026-12-28T20:40:00Z",
+        )
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            title="Беседа с Эйрой",
+        )
+
+        error_text = "Error code: 503 - The server is overloaded. Please try again later."
+        interrupted_text = (
+            "⚠️ Связь с мыслительным ядром Эйры прервалась: " + error_text + "\n"
+            "Я не успел выполнить ни одного действия до обрыва."
+        )
+        eira_reply = EiraReply(
+            text=interrupted_text,
+            tools_called=[],
+            timed_out=False,
+            error=error_text,
+            provider="openai",
+            model="deepseek/deepseek-v4.1-flash:free",
+            started_at="2026-12-28T20:41:00+00:00",
+            finished_at="2026-12-28T20:41:01+00:00",
+            duration_sec=1.25,
+            llm_calls=[
+                {
+                    "stage": "chat",
+                    "round": 1,
+                    "timestamp": "2026-12-28T20:41:00+00:00",
+                    "duration_sec": 1.25,
+                    "status": "error",
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "finish_reason": "",
+                    "error": error_text,
+                }
+            ],
+        )
+
+        with patch.object(node.eira, "generate_reply", return_value=eira_reply):
+            res = node.post_flow_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                content="@эйра, что скажешь?",
+            )
+
+        eira_drop = res.first_reply
+        assert eira_drop is not None
+        assert eira_drop.author_name == "Эйра"
+        assert eira_drop.details.get("ai_drop_log") is True
+
+        log_path = Path(tmp_dir) / "ai_drop_log" / f"{eira_drop.id}.log"
+        assert log_path.is_file()
+        log_text = read_ai_drop_log(tmp_dir, eira_drop.id)
+        assert log_text is not None
+        assert f"ID капли: {eira_drop.id}" in log_text
+        assert "Автор: Эйра" in log_text
+        assert "Провайдер: openai" in log_text
+        assert "Статус: ОШИБКА" in log_text
+        assert error_text in log_text
+        assert "этап=chat" in log_text
+        assert "статус=error" in log_text
+
+        reloaded = node.get_accessible_drops(flow.id)
+        stored_eira = next(d for d in reloaded if d.id == eira_drop.id)
+        assert stored_eira.details.get("ai_drop_log") is True
+
+        node.close()
+        del node
+        gc.collect()
+
+
 def test_ladomir_empty_reply_still_creates_drop_and_log():
     """Даже при пустом тексте модели капля и журнал сохраняются, чтобы работа не пропадала молча."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
@@ -444,6 +524,95 @@ def test_ladomir_empty_reply_still_creates_drop_and_log():
         assert "edit_file" in log_text
         assert "quest_tree.py" in log_text
         assert "подробный журнал" in log_text.lower()
+
+        node.close()
+        del node
+        gc.collect()
+
+
+def test_ai_players_receive_image_attachments_from_drop():
+    """Изображения-вложения капли расшифровываются и передаются Эйре и Ладомиру."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        node = VolyaNode(node_dir=tmp_dir, default_username="Сиг")
+        node.register_me(created_at="2026-11-20T19:55:00Z")
+        node.dag_store.assign_player_role(
+            node.identity.pubkey,
+            "quest-volya-root",
+            "Вольный игрок",
+            assigned_at="2026-11-20T19:55:00Z",
+        )
+        flow = node.create_quest_flow(
+            quest_id="quest-volya-root",
+            title="Беседа с изображением",
+        )
+
+        image_bytes = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+        image_hash = node.store_flow_attachment("quest-volya-root", image_bytes)
+        file_hash = node.store_flow_attachment("quest-volya-root", b"plain text")
+        details = {
+            "attachments": [
+                {
+                    "name": "screen.png",
+                    "blob_hash": image_hash,
+                    "size": len(image_bytes),
+                    "mime": "image/png",
+                    "kind": "image",
+                },
+                {
+                    "name": "note.txt",
+                    "blob_hash": file_hash,
+                    "size": 10,
+                    "mime": "text/plain",
+                    "kind": "file",
+                },
+            ]
+        }
+        eira_drop = node.triad.create_user_drop(
+            quest_id="quest-volya-root",
+            flow_id=flow.id,
+            content="@эйра, что на изображении?",
+            details=details,
+            media_hash=image_hash,
+        )
+        ladomir_drop = node.triad.create_user_drop(
+            quest_id="quest-volya-root",
+            flow_id=flow.id,
+            content="@лад, что на изображении?",
+            details=details,
+            media_hash=image_hash,
+        )
+
+        captured = {"eira": {}, "ladomir": {}}
+
+        def fake_eira_reply(**kwargs):
+            captured["eira"].update(kwargs)
+            return EiraReply(text="Вижу изображение.", tools_called=[])
+
+        def fake_ladomir_reply(**kwargs):
+            captured["ladomir"].update(kwargs)
+            return LadomirReply(text="Вижу изображение.", tools_called=[])
+
+        with patch.object(node.eira, "generate_reply", side_effect=fake_eira_reply), \
+             patch.object(node.ladomir, "generate_reply", side_effect=fake_ladomir_reply):
+            eira_responses = node.triad.respond_to_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                user_drop=eira_drop,
+                target=AddressingKind.TO_EIRA,
+            )
+            ladomir_responses = node.triad.respond_to_drop(
+                quest_id="quest-volya-root",
+                flow_id=flow.id,
+                user_drop=ladomir_drop,
+                target=AddressingKind.TO_LADOMIR,
+            )
+
+        assert len(eira_responses) == 1
+        assert eira_responses[0].author_name == "Эйра"
+        assert captured["eira"].get("images") == [image_bytes]
+        assert len(ladomir_responses) == 1
+        assert ladomir_responses[0].author_name == "Ладомир"
+        assert captured["ladomir"].get("images") == [image_bytes]
 
         node.close()
         del node

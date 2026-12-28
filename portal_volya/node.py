@@ -19,6 +19,8 @@ from portal_volya.core.crypto import (
     derive_conversation_key,
     encrypt_drop_content,
     hash_canonical,
+    symmetric_decrypt,
+    symmetric_encrypt,
 )
 from portal_volya.core.genesis import (
     EIRA_SEED,
@@ -612,6 +614,25 @@ class VolyaNode:
             created_at=created_at,
             signature=sig,
         )
+
+    def store_flow_attachment(self, quest_id: str, data: bytes) -> str:
+        """
+        Сохранение вложения капли в CAS блобы под защитой ключа квеста.
+        Возвращает Blake3-хэш зашифрованного блоба.
+        """
+        enc_key = derive_conversation_key(quest_id)
+        encrypted = symmetric_encrypt(enc_key, data)
+        return self.dag_store.put_blob(encrypted.encode("utf-8"))
+
+    def get_flow_attachment_bytes(self, quest_id: str, blob_hash: str) -> Optional[bytes]:
+        """Получение и расшифровка байтов вложения капли ключом квеста."""
+        raw = self.dag_store.get_blob(blob_hash)
+        if raw is None:
+            return None
+        try:
+            return symmetric_decrypt(derive_conversation_key(quest_id), raw.decode("utf-8"))
+        except Exception:
+            return None
 
     def get_accessible_drops(self, flow_id: str) -> list[FlowDrop]:
         """

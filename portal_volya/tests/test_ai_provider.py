@@ -168,11 +168,6 @@ def test_callable_to_openai_tool_schema():
     assert update_params["required"] == ["fact_id", "content"]
     assert "tags" not in update_params["properties"]
 
-    view_schema = schemas["capture_portal_view"]
-    view_params = view_schema["function"]["parameters"]
-    assert view_params["required"] == []
-    assert view_params["properties"]["reason"]["type"] == "string"
-
 
 def test_openai_provider_tool_loop_with_status():
     def list_dir(directory: str = ".") -> str:
@@ -255,7 +250,7 @@ def test_openai_provider_tool_loop_with_status():
     assert "contents of ." in second_messages[-1]["content"]
 
 
-def test_openai_provider_vision_request():
+def test_openai_provider_user_images_multimodal_message():
     config = AIConfig(
         provider="openai",
         api_key="sb-test-key",
@@ -264,31 +259,28 @@ def test_openai_provider_vision_request():
     )
     provider = OpenAICompatProvider(config)
     provider._client = FakeClient([
-        _make_response(content="Сейчас рассмотрю снимок."),
         _make_response(content="Вижу живое Древо Воли."),
     ])
 
+    image_bytes = b"\x89PNG\r\n\x1a\nfake"
     result = provider.generate_with_tools(
         system_instruction="Ты Эйра.",
-        user_message="Что на экране?",
+        user_message="Что на изображении?",
         tools=[],
         tool_executor=lambda name, args: "",
         player_name="Эйра",
         temperature=0.7,
-        vision_prompt="Рассмотри снимок экрана.",
-        get_image=lambda: b"\x89PNG\r\n\x1a\nfake",
+        user_images=[image_bytes],
     )
 
-    assert result.vision_attempted is True
-    assert result.vision_succeeded is True
     assert result.text == "Вижу живое Древо Воли."
 
     calls = provider._client.completions.calls
-    assert len(calls) == 2
-    vision_content = calls[1]["messages"][-1]["content"]
-    assert vision_content[0] == {"type": "text", "text": "Рассмотри снимок экрана."}
-    assert vision_content[1]["type"] == "image_url"
-    assert vision_content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert len(calls) == 1
+    user_content = calls[0]["messages"][-1]["content"]
+    assert user_content[0] == {"type": "text", "text": "Что на изображении?"}
+    assert user_content[1]["type"] == "image_url"
+    assert user_content[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_dsml_parsing_history_sanitization_and_strip():
